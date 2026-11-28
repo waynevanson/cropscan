@@ -1551,11 +1551,11 @@ impl CropScanApp {
         };
         let width = bounds.size.width.as_f32().max(1.0);
         let fraction = ((position.x - bounds.left()).as_f32() / width).clamp(0.0, 1.0);
-        let degrees = ((-45.0 + fraction * 90.0) * 10.0).round() / 10.0;
+        let degrees = (-45.0 + fraction * 90.0).round();
         let Some(crop) = self.crops.iter_mut().find(|crop| crop.id == id) else {
             return;
         };
-        if (crop.transform.tilt_degrees - degrees).abs() < 0.05 {
+        if (crop.transform.tilt_degrees - degrees).abs() < 0.5 {
             return;
         }
         crop.transform.tilt_degrees = degrees;
@@ -1573,7 +1573,7 @@ impl CropScanApp {
             .find(|crop| crop.id == id)
             .map(|crop| crop.transform.tilt_degrees)
             .unwrap_or(0.0);
-        self.status = format!("Selection tilt set to {tilt:+.1} degrees.");
+        self.status = format!("Selection tilt set to {tilt:+.0} degrees.");
         self.mark_dirty(cx);
     }
 
@@ -3366,7 +3366,7 @@ impl CropScanApp {
                                             .w(px(64.0))
                                             .text_xs()
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .child(format!("{:+.1} deg", transform.tilt_degrees)),
+                                            .child(format!("{:+.0} deg", transform.tilt_degrees)),
                                     )
                                     .child(
                                         div()

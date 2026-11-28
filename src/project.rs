@@ -388,12 +388,12 @@ fn sanitized_transform(transform: Transform) -> Transform {
     Transform {
         quarter_turns: transform.quarter_turns % 4,
         tilt_degrees: if transform.tilt_degrees.is_finite() {
-            transform.tilt_degrees.clamp(-45.0, 45.0)
+            transform.tilt_degrees.clamp(-45.0, 45.0).round()
         } else {
             0.0
         },
         zoom: if transform.zoom.is_finite() {
-            transform.zoom.clamp(MIN_ZOOM, MAX_ZOOM)
+            (transform.zoom.clamp(MIN_ZOOM, MAX_ZOOM) * 100.0).round() / 100.0
         } else {
             1.0
         },
