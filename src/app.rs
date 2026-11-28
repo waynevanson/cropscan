@@ -19,8 +19,8 @@ use image::RgbaImage;
 use smallvec::smallvec;
 
 use crate::model::{
-    BufferSection, Crop, NormPoint, NormRect, Transform, apply_transform, crop_normalized,
-    downscale_to_fit,
+    BufferSection, Crop, NormPoint, NormRect, Transform, ZOOM_STEP, apply_transform,
+    crop_normalized, downscale_to_fit,
 };
 use crate::pdf::{self, PageBitmap};
 use crate::project::{self, ProjectDocumentSnapshot, ProjectSelection, ProjectSnapshot};
@@ -33,6 +33,8 @@ const THUMBNAIL_SIDE: u32 = 420;
 const MIN_SIDEBAR_WIDTH: f32 = 260.0;
 const MAX_SIDEBAR_WIDTH: f32 = 640.0;
 const MIN_MAIN_WIDTH: f32 = 360.0;
+const MIN_ACCORDION_HEIGHT: f32 = 80.0;
+const MAX_ACCORDION_HEIGHT: f32 = 760.0;
 
 const BUFFER_COLORS: [u32; 8] = [
     0x2563eb, 0x059669, 0xd97706, 0xdc2626, 0x7c3aed, 0xdb2777, 0x0d9488, 0x65a30d,
@@ -117,6 +119,36 @@ struct CropResize {
     original: NormRect,
     current: NormRect,
     out_of_bounds: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ViewState {
+    buffer: Option<usize>,
+    selection: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AccordionKind {
+    ProjectOutput,
+    PdfFiles,
+    BufferSelections,
+}
+
+impl AccordionKind {
+    fn index(self) -> usize {
+        match self {
+            Self::ProjectOutput => 0,
+            Self::PdfFiles => 1,
+            Self::BufferSelections => 2,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct AccordionResize {
+    kind: AccordionKind,
+    start_y: f32,
+    start_height: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -236,11 +268,14 @@ pub struct CropScanApp {
     tilt_drag_crop: Option<u64>,
     open_selection: Option<u64>,
     open_buffer: Option<usize>,
+    view_history: Vec<ViewState>,
     project_output_expanded: bool,
     pdf_files_expanded: bool,
     buffer_selections_expanded: bool,
     sidebar_width: f32,
     sidebar_resize_start: Option<(f32, f32)>,
+    accordion_heights: [f32; 3],
+    accordion_resize: Option<AccordionResize>,
 
     save_dir: Option<PathBuf>,
     busy: bool,
@@ -305,11 +340,14 @@ impl CropScanApp {
             tilt_drag_crop: None,
             open_selection: None,
             open_buffer: None,
+            view_history: Vec::new(),
             project_output_expanded: true,
             pdf_files_expanded: true,
             buffer_selections_expanded: true,
             sidebar_width: 400.0,
             sidebar_resize_start: None,
+            accordion_heights: [260.0, 240.0, 380.0],
+            accordion_resize: None,
             save_dir: default_output_dir(),
             busy: false,
             saving_project: false,
@@ -615,6 +653,7 @@ impl CropScanApp {
         self.tilt_slider_bounds.borrow_mut().take();
         self.open_selection = None;
         self.open_buffer = None;
+        self.view_history.clear();
         self.save_dir = loaded.output_dir.or_else(default_output_dir);
 
         let project_name = loaded
@@ -815,6 +854,7 @@ impl CropScanApp {
             self.current_page = 0;
             self.open_selection = None;
             self.open_buffer = None;
+            self.view_history.clear();
             self.render_current_page(cx);
         }
 
@@ -913,6 +953,7 @@ impl CropScanApp {
         self.current_page = 0;
         self.open_selection = None;
         self.open_buffer = None;
+        self.view_history.clear();
         self.render_current_page(cx);
         self.mark_dirty(cx);
     }
@@ -1140,6 +1181,9 @@ impl CropScanApp {
         }
 
         let changed = self.current_document_id != Some(document_id) || self.current_page != page;
+        if self.open_selection.is_some() || self.open_buffer.is_some() {
+            self.push_current_view();
+        }
         self.current_document_id = Some(document_id);
         self.current_page = page;
         self.open_selection = None;
@@ -1325,10 +1369,93 @@ impl CropScanApp {
         self.mark_dirty(cx);
     }
 
+    fn current_view_state(&self) -> ViewState {
+        ViewState {
+            buffer: self.open_buffer,
+            selection: self.open_selection,
+        }
+    }
+
+    fn normalize_view(&mut self) {
+        if self
+            .open_selection
+            .is_some_and(|id| !self.crops.iter().any(|crop| crop.id == id))
+        {
+            self.open_selection = None;
+        }
+        if self
+            .open_buffer
+            .is_some_and(|index| index >= self.buffers.len())
+        {
+            self.open_buffer = None;
+            self.open_selection = None;
+        }
+        if let Some(buffer) = self.open_selection.and_then(|id| {
+            self.crops
+                .iter()
+                .find(|crop| crop.id == id)
+                .map(|crop| crop.buffer)
+        }) {
+            self.selected_buffer = buffer;
+        }
+    }
+
+    fn push_current_view(&mut self) {
+        let view = self.current_view_state();
+        if self.view_history.last().copied() != Some(view) {
+            self.view_history.push(view);
+        }
+    }
+
+    fn view_state_valid(&self, view: ViewState) -> bool {
+        if let Some(index) = view.buffer
+            && index >= self.buffers.len()
+        {
+            return false;
+        }
+        if let Some(id) = view.selection
+            && !self.crops.iter().any(|crop| crop.id == id)
+        {
+            return false;
+        }
+        true
+    }
+
+    fn go_back(&mut self, cx: &mut Context<Self>) {
+        let mut restored = None;
+        while let Some(view) = self.view_history.pop() {
+            if self.view_state_valid(view) {
+                restored = Some(view);
+                break;
+            }
+        }
+
+        let view = restored.unwrap_or(ViewState {
+            buffer: None,
+            selection: None,
+        });
+        self.open_buffer = view.buffer;
+        self.open_selection = view.selection;
+        if let Some(index) = view.buffer {
+            self.selected_buffer = index;
+        } else if let Some(buffer) = view.selection.and_then(|id| {
+            self.crops
+                .iter()
+                .find(|crop| crop.id == id)
+                .map(|crop| crop.buffer)
+        }) {
+            self.selected_buffer = buffer;
+        }
+        self.tilt_drag_crop = None;
+        self.tilt_slider_bounds.borrow_mut().take();
+        cx.notify();
+    }
+
     fn open_buffer_page(&mut self, index: usize, cx: &mut Context<Self>) {
         if index >= self.buffers.len() {
             return;
         }
+        self.push_current_view();
         self.selected_buffer = index;
         self.open_buffer = Some(index);
         self.open_selection = None;
@@ -1346,9 +1473,7 @@ impl CropScanApp {
     }
 
     fn close_buffer_page(&mut self, cx: &mut Context<Self>) {
-        self.open_buffer = None;
-        self.open_selection = None;
-        cx.notify();
+        self.go_back(cx);
     }
 
     fn open_selection_page(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -1360,20 +1485,18 @@ impl CropScanApp {
         else {
             return;
         };
+        self.push_current_view();
         self.selected_buffer = buffer;
         self.open_buffer = Some(buffer);
         self.open_selection = Some(id);
         self.tilt_drag_crop = None;
         self.tilt_slider_bounds.borrow_mut().take();
-        self.status = "Adjust the output orientation for this selection.".into();
+        self.status = "Adjust the transformations for this selection.".into();
         cx.notify();
     }
 
     fn close_selection_page(&mut self, cx: &mut Context<Self>) {
-        self.open_selection = None;
-        self.tilt_drag_crop = None;
-        self.tilt_slider_bounds.borrow_mut().take();
-        cx.notify();
+        self.go_back(cx);
     }
 
     fn buffer_crop_count(&self, index: usize) -> usize {
@@ -1386,6 +1509,19 @@ impl CropScanApp {
     fn select_buffer(&mut self, index: usize, cx: &mut Context<Self>) {
         if index >= self.buffers.len() {
             return;
+        }
+        let target = ViewState {
+            buffer: if self.open_buffer.is_some() {
+                Some(index)
+            } else {
+                None
+            },
+            selection: None,
+        };
+        if self.current_view_state() != target
+            && (self.open_selection.is_some() || self.open_buffer.is_some())
+        {
+            self.push_current_view();
         }
         self.selected_buffer = index;
         self.open_selection = None;
@@ -1405,7 +1541,18 @@ impl CropScanApp {
             crop.transform.rotate_ccw();
         }
         self.rebuild_crop_thumbnail(id);
-        self.status = "Updated the selection orientation.".into();
+        self.status = "Updated the selection transformation.".into();
+        self.mark_dirty(cx);
+    }
+
+    fn zoom_crop(&mut self, id: u64, delta: f32, cx: &mut Context<Self>) {
+        let Some(crop) = self.crops.iter_mut().find(|crop| crop.id == id) else {
+            return;
+        };
+        crop.transform.zoom_by(delta);
+        let zoom = crop.transform.zoom;
+        self.rebuild_crop_thumbnail(id);
+        self.status = format!("Selection zoom set to {:.0}%.", zoom * 100.0);
         self.mark_dirty(cx);
     }
 
@@ -1469,7 +1616,7 @@ impl CropScanApp {
         };
         crop.transform.reset();
         self.rebuild_crop_thumbnail(id);
-        self.status = "Reset the selection orientation.".into();
+        self.status = "Reset the selection transformations.".into();
         self.mark_dirty(cx);
     }
 
@@ -2186,13 +2333,85 @@ impl CropScanApp {
         }
     }
 
+    fn accordion_height(&self, kind: AccordionKind) -> f32 {
+        self.accordion_heights[kind.index()]
+    }
+
+    fn start_accordion_resize(
+        &mut self,
+        kind: AccordionKind,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.accordion_resize = Some(AccordionResize {
+            kind,
+            start_y: position.y.as_f32(),
+            start_height: self.accordion_height(kind),
+        });
+        cx.notify();
+    }
+
+    fn on_accordion_resize_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(resize) = self.accordion_resize else {
+            return;
+        };
+        let height = (resize.start_height + event.position.y.as_f32() - resize.start_y)
+            .clamp(MIN_ACCORDION_HEIGHT, MAX_ACCORDION_HEIGHT);
+        if (self.accordion_height(resize.kind) - height).abs() > 0.1 {
+            self.accordion_heights[resize.kind.index()] = height;
+            cx.notify();
+        }
+    }
+
+    fn finish_accordion_resize(&mut self, cx: &mut Context<Self>) {
+        if self.accordion_resize.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn render_accordion_resizer(
+        &self,
+        kind: AccordionKind,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        div()
+            .id(("accordion-resize", kind.index()))
+            .h(px(8.0))
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .cursor(CursorStyle::ResizeUpDown)
+            .hover(move |style| style.bg(theme.accent.opacity(0.35)))
+            .child(div().h(px(1.0)).w(px(40.0)).rounded_full().bg(theme.border))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    this.start_accordion_resize(kind, event.position, cx)
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.finish_accordion_resize(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.finish_accordion_resize(cx)),
+            )
+    }
+
     fn remove_crop(&mut self, id: u64, cx: &mut Context<Self>) {
         self.crops.retain(|crop| crop.id != id);
         self.thumbnails.remove(&id);
         if self.open_selection == Some(id) {
-            self.open_selection = None;
-            self.tilt_drag_crop = None;
-            self.tilt_slider_bounds.borrow_mut().take();
+            self.go_back(cx);
         }
         self.status = "Removed the selection.".into();
         self.mark_dirty(cx);
@@ -2413,6 +2632,7 @@ impl CropScanApp {
         if self.project_output_expanded {
             section = section.child(
                 div()
+                    .id("project-output-scroll")
                     .flex()
                     .flex_col()
                     .gap_3()
@@ -2421,6 +2641,9 @@ impl CropScanApp {
                     .border_1()
                     .border_color(theme.border)
                     .bg(theme.panel_bg)
+                    .max_h(px(self.accordion_height(AccordionKind::ProjectOutput)))
+                    .overflow_y_scroll()
+                    .pr_1()
                     .child(
                         div()
                             .flex()
@@ -2538,6 +2761,11 @@ impl CropScanApp {
                             ),
                     ),
             );
+            section = section.child(self.render_accordion_resizer(
+                AccordionKind::ProjectOutput,
+                theme,
+                cx,
+            ));
         }
         section
     }
@@ -2648,21 +2876,22 @@ impl CropScanApp {
             document_rows.push(row);
         }
 
-        let body: AnyElement = if document_rows.is_empty() {
-            empty_panel("No PDFs imported yet.", theme).into_any_element()
+        let body = div()
+            .id("pdf-files-scroll")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .max_h(px(self.accordion_height(AccordionKind::PdfFiles)))
+            .overflow_y_scroll()
+            .pr_1();
+        let body = if document_rows.is_empty() {
+            body.child(empty_panel("No PDFs imported yet.", theme))
         } else {
-            div()
-                .id("pdf-files-scroll")
-                .flex()
-                .flex_col()
-                .gap_2()
-                .max_h(px(240.0))
-                .overflow_y_scroll()
-                .pr_1()
-                .children(document_rows)
-                .into_any_element()
+            body.children(document_rows)
         };
-        section.child(body)
+        section
+            .child(body)
+            .child(self.render_accordion_resizer(AccordionKind::PdfFiles, theme, cx))
     }
 
     fn render_buffer_selections_accordion(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
@@ -2757,15 +2986,7 @@ impl CropScanApp {
             buffer_rows.push(row);
         }
 
-        let buffer_list = div()
-            .id("buffer-sections-scroll")
-            .flex()
-            .flex_col()
-            .gap_2()
-            .max_h(px(200.0))
-            .overflow_y_scroll()
-            .pr_1()
-            .children(buffer_rows);
+        let buffer_list = div().flex().flex_col().gap_2().children(buffer_rows);
 
         let selection_count = self.buffer_crop_count(self.selected_buffer);
         let selection_tiles = self
@@ -2817,23 +3038,23 @@ impl CropScanApp {
             .into_any_element()
         } else {
             div()
-                .id("buffer-selections-scroll")
                 .flex()
                 .flex_wrap()
                 .gap_2()
                 .w_full()
-                .max_h(px(300.0))
-                .overflow_y_scroll()
-                .pr_1()
                 .children(selection_tiles)
                 .into_any_element()
         };
 
         section = section.child(
             div()
+                .id("buffer-accordion-scroll")
                 .flex()
                 .flex_col()
                 .gap_3()
+                .max_h(px(self.accordion_height(AccordionKind::BufferSelections)))
+                .overflow_y_scroll()
+                .pr_1()
                 .child(buffer_list)
                 .child(
                     action_button(
@@ -2862,7 +3083,7 @@ impl CropScanApp {
                 )
                 .child(selections),
         );
-        section
+        section.child(self.render_accordion_resizer(AccordionKind::BufferSelections, theme, cx))
     }
 
     fn render_save_button(&self, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -2986,7 +3207,7 @@ impl CropScanApp {
                     .border_color(theme.border)
                     .text_color(theme.text)
                     .child(
-                        action_button("← Back to page", true, theme)
+                        action_button("← Back", true, theme)
                             .id("close-buffer-page")
                             .on_click(cx.listener(|this, _, _, cx| this.close_buffer_page(cx))),
                     )
@@ -3115,7 +3336,7 @@ impl CropScanApp {
                     .border_color(theme.border)
                     .text_color(theme.text)
                     .child(
-                        action_button("← Back to buffer", true, theme)
+                        action_button("← Back", true, theme)
                             .id("close-selection-page")
                             .on_click(cx.listener(|this, _, _, cx| this.close_selection_page(cx))),
                     )
@@ -3194,11 +3415,12 @@ impl CropScanApp {
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .child(section_label("OUTPUT ORIENTATION", theme))
+                                    .child(section_label("TRANSFORMATIONS", theme))
                                     .child(div().text_xs().text_color(theme.muted).child(format!(
-                                        "{} deg / {:+.1} deg",
+                                        "{} deg / {:+.1} deg / {:.0}%",
                                         transform.rotation_degrees(),
-                                        transform.tilt_degrees
+                                        transform.tilt_degrees,
+                                        transform.zoom * 100.0
                                     ))),
                             )
                             .child(
@@ -3235,6 +3457,42 @@ impl CropScanApp {
                                                 button.on_click(cx.listener(
                                                     move |this, _, _, cx| {
                                                         this.reset_crop_transform(id, cx)
+                                                    },
+                                                ))
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(div().text_xs().text_color(theme.muted).child("Zoom"))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(format!("{:.0}%", transform.zoom * 100.0)),
+                                    )
+                                    .child(div().flex_1())
+                                    .child(
+                                        action_button("Zoom -", !self.busy, theme)
+                                            .id(("selection-zoom-out", id))
+                                            .when(!self.busy, |button| {
+                                                button.on_click(cx.listener(
+                                                    move |this, _, _, cx| {
+                                                        this.zoom_crop(id, -ZOOM_STEP, cx)
+                                                    },
+                                                ))
+                                            }),
+                                    )
+                                    .child(
+                                        action_button("Zoom +", !self.busy, theme)
+                                            .id(("selection-zoom-in", id))
+                                            .when(!self.busy, |button| {
+                                                button.on_click(cx.listener(
+                                                    move |this, _, _, cx| {
+                                                        this.zoom_crop(id, ZOOM_STEP, cx)
                                                     },
                                                 ))
                                             }),
@@ -3294,7 +3552,7 @@ impl CropScanApp {
                                 div()
                                     .text_xs()
                                     .text_color(theme.muted)
-                                    .child("Tilt and rotation apply only to this selection."),
+                                    .child("Transformations apply only to this selection."),
                             ),
                     ),
             )
@@ -3345,6 +3603,12 @@ impl CropScanApp {
         };
 
         let save = self.render_save_button(theme, cx);
+        let back = (!self.view_history.is_empty()).then(|| {
+            action_button("← Back", true, theme)
+                .id("main-view-back")
+                .on_click(cx.listener(|this, _, _, cx| this.go_back(cx)))
+                .into_any_element()
+        });
 
         div()
             .flex_1()
@@ -3364,6 +3628,7 @@ impl CropScanApp {
                     .border_1()
                     .border_color(theme.border)
                     .text_color(theme.text)
+                    .children(back)
                     .child(previous)
                     .child(
                         div()
@@ -3390,6 +3655,12 @@ impl CropScanApp {
 
     fn render_main_without_pages(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let save = self.render_save_button(theme, cx);
+        let back = (!self.view_history.is_empty()).then(|| {
+            action_button("← Back", true, theme)
+                .id("main-view-back")
+                .on_click(cx.listener(|this, _, _, cx| this.go_back(cx)))
+                .into_any_element()
+        });
 
         div()
             .flex_1()
@@ -3409,6 +3680,7 @@ impl CropScanApp {
                     .border_1()
                     .border_color(theme.border)
                     .text_color(theme.text)
+                    .children(back)
                     .child(
                         div()
                             .text_sm()
@@ -3436,7 +3708,7 @@ impl CropScanApp {
             let subtitle = if self.project_dir.is_some() {
                 "Every PDF you import is stored inside this project folder."
             } else {
-                "Projects keep your imported PDFs, crops, and selection orientations together."
+                "Projects keep your imported PDFs, crops, and selection transformations together."
             };
 
             return div()
@@ -3627,6 +3899,7 @@ impl CropScanApp {
 
 impl Render for CropScanApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.normalize_view();
         let theme = Theme::from_appearance(window.appearance());
         let title = self.window_title();
         if self.last_title.as_deref() != Some(title.as_str()) {
@@ -3700,6 +3973,24 @@ impl Render for CropScanApp {
                     .on_mouse_up_out(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| this.finish_tilt_drag(cx)),
+                    )
+                    .into_any_element(),
+            )
+        } else if self.accordion_resize.is_some() {
+            Some(
+                div()
+                    .id("accordion-resize-overlay")
+                    .absolute()
+                    .inset_0()
+                    .cursor(CursorStyle::ResizeUpDown)
+                    .on_mouse_move(cx.listener(Self::on_accordion_resize_move))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.finish_accordion_resize(cx)),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.finish_accordion_resize(cx)),
                     )
                     .into_any_element(),
             )

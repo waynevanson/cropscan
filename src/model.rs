@@ -1,9 +1,7 @@
 use std::sync::Arc;
 
 use image::{Rgba, RgbaImage};
-use imageproc::geometric_transformations::{
-    Border, Interpolation, rotate_about_center_no_crop, rotate90,
-};
+use imageproc::geometric_transformations::{Border, Interpolation, rotate_about_center, rotate90};
 use serde::{Deserialize, Serialize};
 
 /// A point in page-normalised coordinates, where `(0, 0)` is the top-left and
@@ -78,13 +76,37 @@ pub struct PixelRect {
     pub height: u32,
 }
 
-/// The output orientation settings for a buffer.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// Minimum output zoom factor.
+pub const MIN_ZOOM: f32 = 0.25;
+/// Maximum output zoom factor.
+pub const MAX_ZOOM: f32 = 4.0;
+/// Zoom increment used by the zoom buttons.
+pub const ZOOM_STEP: f32 = 0.1;
+
+fn default_zoom() -> f32 {
+    1.0
+}
+
+/// The output transformation settings for a selection.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Transform {
     /// Number of clockwise 90-degree turns.
     pub quarter_turns: u8,
     /// Clockwise straightening/tilt angle in degrees.
     pub tilt_degrees: f32,
+    /// Centre zoom multiplier. Values above 1 crop in; values below 1 add margin.
+    #[serde(default = "default_zoom")]
+    pub zoom: f32,
+}
+
+impl Default for Transform {
+    fn default() -> Self {
+        Self {
+            quarter_turns: 0,
+            tilt_degrees: 0.0,
+            zoom: 1.0,
+        }
+    }
 }
 
 impl Transform {
@@ -94,6 +116,11 @@ impl Transform {
 
     pub fn rotate_ccw(&mut self) {
         self.quarter_turns = (self.quarter_turns + 3) % 4;
+    }
+
+    pub fn zoom_by(&mut self, delta: f32) {
+        self.zoom = ((self.zoom + delta) * 10.0).round() / 10.0;
+        self.zoom = self.zoom.clamp(MIN_ZOOM, MAX_ZOOM);
     }
 
     pub fn reset(&mut self) {
@@ -106,7 +133,7 @@ impl Transform {
 }
 
 /// A named destination for crops. Older projects stored a shared output
-/// orientation here; new projects keep the orientation on each selection.
+/// transformation here; new projects keep transformations on each selection.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BufferSection {
     pub name: String,
@@ -145,7 +172,8 @@ pub fn crop_normalized(image: &RgbaImage, rect: NormRect) -> Option<RgbaImage> {
     Some(image::imageops::crop_imm(image, r.x, r.y, r.width, r.height).to_image())
 }
 
-/// Applies the buffer's clockwise quarter turns, followed by its tilt.
+/// Applies quarter turns, tilt, and zoom, always preserving the canvas size
+/// (except for the 90-degree turns, which swap width and height).
 pub fn apply_transform(image: RgbaImage, transform: Transform) -> RgbaImage {
     let mut output = image;
     for _ in 0..transform.quarter_turns % 4 {
@@ -153,7 +181,7 @@ pub fn apply_transform(image: RgbaImage, transform: Transform) -> RgbaImage {
     }
 
     if transform.tilt_degrees.abs() > 0.01 {
-        output = rotate_about_center_no_crop(
+        output = rotate_about_center(
             &output,
             transform.tilt_degrees.to_radians(),
             Interpolation::Bilinear,
@@ -161,7 +189,47 @@ pub fn apply_transform(image: RgbaImage, transform: Transform) -> RgbaImage {
         );
     }
 
-    output
+    apply_zoom(output, transform.zoom)
+}
+
+fn apply_zoom(image: RgbaImage, zoom: f32) -> RgbaImage {
+    let zoom = if zoom.is_finite() {
+        zoom.clamp(MIN_ZOOM, MAX_ZOOM)
+    } else {
+        1.0
+    };
+    let (width, height) = image.dimensions();
+    if width == 0 || height == 0 || (zoom - 1.0).abs() < 0.001 {
+        return image;
+    }
+
+    if zoom > 1.0 {
+        let crop_width = ((width as f32 / zoom).round() as u32).clamp(1, width);
+        let crop_height = ((height as f32 / zoom).round() as u32).clamp(1, height);
+        let x = (width - crop_width) / 2;
+        let y = (height - crop_height) / 2;
+        let cropped = image::imageops::crop_imm(&image, x, y, crop_width, crop_height).to_image();
+        image::imageops::resize(
+            &cropped,
+            width,
+            height,
+            image::imageops::FilterType::Triangle,
+        )
+    } else {
+        let new_width = ((width as f32 * zoom).round() as u32).max(1);
+        let new_height = ((height as f32 * zoom).round() as u32).max(1);
+        let scaled = image::imageops::resize(
+            &image,
+            new_width,
+            new_height,
+            image::imageops::FilterType::Triangle,
+        );
+        let mut canvas = RgbaImage::from_pixel(width, height, Rgba([255, 255, 255, 255]));
+        let x = (width.saturating_sub(new_width)) / 2;
+        let y = (height.saturating_sub(new_height)) / 2;
+        image::imageops::replace(&mut canvas, &scaled, i64::from(x), i64::from(y));
+        canvas
+    }
 }
 
 /// Scales an image down so its longest side is at most `max_side`.
@@ -222,8 +290,39 @@ mod tests {
             Transform {
                 quarter_turns: 1,
                 tilt_degrees: 0.0,
+                zoom: 1.0,
             },
         );
         assert_eq!(rotated.dimensions(), (10, 30));
+    }
+
+    #[test]
+    fn tilt_keeps_the_canvas_size() {
+        let image = RgbaImage::from_pixel(30, 10, Rgba([1, 2, 3, 255]));
+        let tilted = apply_transform(
+            image,
+            Transform {
+                quarter_turns: 0,
+                tilt_degrees: 12.5,
+                zoom: 1.0,
+            },
+        );
+        assert_eq!(tilted.dimensions(), (30, 10));
+    }
+
+    #[test]
+    fn zoom_keeps_the_canvas_size() {
+        let image = RgbaImage::from_pixel(20, 10, Rgba([10, 20, 30, 255]));
+        let zoomed_out = apply_transform(
+            image,
+            Transform {
+                quarter_turns: 0,
+                tilt_degrees: 0.0,
+                zoom: 0.5,
+            },
+        );
+        assert_eq!(zoomed_out.dimensions(), (20, 10));
+        assert_eq!(zoomed_out.get_pixel(0, 0), &Rgba([255, 255, 255, 255]));
+        assert_eq!(zoomed_out.get_pixel(10, 5), &Rgba([10, 20, 30, 255]));
     }
 }

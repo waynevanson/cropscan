@@ -16,7 +16,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    model::{BufferSection, NormRect, Transform},
+    model::{BufferSection, MAX_ZOOM, MIN_ZOOM, NormRect, Transform},
     pdf,
 };
 
@@ -80,8 +80,8 @@ pub struct ProjectSelection {
     pub page: usize,
     pub rect: NormRect,
     pub buffer: usize,
-    /// Output orientation for this selection. Older projects omitted this and
-    /// stored the orientation on the buffer instead.
+    /// Output transformations for this selection. Older projects omitted this
+    /// and stored the orientation on the buffer instead.
     #[serde(default)]
     pub transform: Option<Transform>,
 }
@@ -394,6 +394,11 @@ fn sanitized_transform(transform: Transform) -> Transform {
         } else {
             0.0
         },
+        zoom: if transform.zoom.is_finite() {
+            transform.zoom.clamp(MIN_ZOOM, MAX_ZOOM)
+        } else {
+            1.0
+        },
     }
 }
 
@@ -471,6 +476,7 @@ mod tests {
                 transform: Some(Transform {
                     quarter_turns: 1,
                     tilt_degrees: 2.5,
+                    zoom: 1.2,
                 }),
             }],
             next_selection_id: 4,
@@ -499,10 +505,19 @@ mod tests {
             Some(Transform {
                 quarter_turns: 1,
                 tilt_degrees: 2.5,
+                zoom: 1.2,
             })
         );
 
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn older_transforms_default_zoom_to_one() {
+        let transform: Transform =
+            serde_json::from_str(r#"{"quarter_turns":1,"tilt_degrees":2.0}"#)
+                .expect("parse transform");
+        assert_eq!(transform.zoom, 1.0);
     }
 
     #[test]

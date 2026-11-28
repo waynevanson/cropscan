@@ -18,13 +18,14 @@ straightening.
 - Allows selections to overlap. Holding Shift snaps a selection edge to nearby
   page or selection edges while cropping, resizing, or moving.
 - Assigns every crop to a **buffer section**.
-- Groups the project, PDF files, and buffer selections into collapsible
-  accordions, with independent scrolling for the PDF and buffer lists and a
-  draggable sidebar divider.
+- Groups the project, PDF files, and buffer selections into collapsible,
+  independently resizable accordions, with a draggable sidebar divider.
 - Opens a dedicated buffer page from each buffer that shows all of its
   selections as an image-only grid.
-- Opens any selection in a full-page detail view with its own output orientation
-  controls: 90-degree rotation and a -45 to +45 degree tilt slider.
+- Navigates between the PDF, buffer, and selection views with back history.
+- Opens any selection in a full-page detail view with its own transformation
+  controls: 90-degree rotation, a -45 to +45 degree tilt slider, and zoom
+  in/out. Tilt keeps the canvas size stable instead of zooming out.
 - Shows live thumbnails of the transformed crops in each buffer, including
   selections restored from a saved project.
 - Saves every selection as a high-resolution PNG in one output directory.
@@ -80,7 +81,7 @@ MyScanProject/
 Choose **Save** the first time to pick a project folder. After that, changes are
 written to the project automatically. **Save as...** copies the project to a new
 folder, including all of its PDFs. **Open...** loads a project folder and
-restores every PDF, crop, buffer selection, rotation, and tilt.
+restores every PDF, crop, buffer selection, rotation, tilt, and zoom.
 
 Imported PDFs are copied into the project so reopening a project does not depend
 on the original files still being in the same place. PDFs are named by a stable
@@ -96,7 +97,7 @@ document id, so importing several files with the same name is safe.
    near another edge to snap to it.
 3. Add or select a buffer in the **Buffer selections** accordion.
 4. Press **Open** on a buffer to see its image grid, then click any selection to
-   open the full-page detail view and set its rotation and tilt. Selection
+   open the full-page detail view and set its rotation, tilt, and zoom. Selection
    thumbnails in the sidebar open the same view.
 5. Choose an output directory (defaults to `~/Pictures/CropScan`), then press
    **Save images**.
