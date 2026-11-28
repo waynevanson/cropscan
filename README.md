@@ -23,7 +23,7 @@ straightening.
 - Opens the buffer page, which shows all selections as an image-only grid.
 - Navigates between the PDF, buffer, and selection views with back history.
 - Opens any selection in a full-page detail view with its own transformation
-  controls: -90/+90 rotation, a zoom slider, and a -45 to +45 degree tilt
+  controls: -90/+90 rotation, a 100%–400% zoom slider, and a -45 to +45 degree tilt
   slider. Tilt crops to pixels from the original selection only.
 - Shows live thumbnails of the transformed crops in the buffer, including
   selections restored from a saved project.

@@ -77,7 +77,7 @@ pub struct PixelRect {
 }
 
 /// Minimum output zoom factor.
-pub const MIN_ZOOM: f32 = 0.25;
+pub const MIN_ZOOM: f32 = 1.0;
 /// Maximum output zoom factor.
 pub const MAX_ZOOM: f32 = 4.0;
 fn default_zoom() -> f32 {
@@ -91,7 +91,7 @@ pub struct Transform {
     pub quarter_turns: u8,
     /// Clockwise straightening/tilt angle in degrees.
     pub tilt_degrees: f32,
-    /// Centre zoom multiplier. Values above 1 crop in; values below 1 add margin.
+    /// Centre zoom multiplier. Values above 1 crop into the selection.
     #[serde(default = "default_zoom")]
     pub zoom: f32,
 }
@@ -216,37 +216,21 @@ fn apply_zoom(image: RgbaImage, zoom: f32) -> RgbaImage {
         1.0
     };
     let (width, height) = image.dimensions();
-    if width == 0 || height == 0 || (zoom - 1.0).abs() < 0.001 {
+    if width == 0 || height == 0 || zoom <= 1.0 {
         return image;
     }
 
-    if zoom > 1.0 {
-        let crop_width = ((width as f32 / zoom).round() as u32).clamp(1, width);
-        let crop_height = ((height as f32 / zoom).round() as u32).clamp(1, height);
-        let x = (width - crop_width) / 2;
-        let y = (height - crop_height) / 2;
-        let cropped = image::imageops::crop_imm(&image, x, y, crop_width, crop_height).to_image();
-        image::imageops::resize(
-            &cropped,
-            width,
-            height,
-            image::imageops::FilterType::Triangle,
-        )
-    } else {
-        let new_width = ((width as f32 * zoom).round() as u32).max(1);
-        let new_height = ((height as f32 * zoom).round() as u32).max(1);
-        let scaled = image::imageops::resize(
-            &image,
-            new_width,
-            new_height,
-            image::imageops::FilterType::Triangle,
-        );
-        let mut canvas = RgbaImage::from_pixel(width, height, Rgba([255, 255, 255, 255]));
-        let x = (width.saturating_sub(new_width)) / 2;
-        let y = (height.saturating_sub(new_height)) / 2;
-        image::imageops::replace(&mut canvas, &scaled, i64::from(x), i64::from(y));
-        canvas
-    }
+    let crop_width = ((width as f32 / zoom).round() as u32).clamp(1, width);
+    let crop_height = ((height as f32 / zoom).round() as u32).clamp(1, height);
+    let x = (width - crop_width) / 2;
+    let y = (height - crop_height) / 2;
+    let cropped = image::imageops::crop_imm(&image, x, y, crop_width, crop_height).to_image();
+    image::imageops::resize(
+        &cropped,
+        width,
+        height,
+        image::imageops::FilterType::Triangle,
+    )
 }
 
 /// Scales an image down so its longest side is at most `max_side`.
@@ -331,16 +315,19 @@ mod tests {
     #[test]
     fn zoom_keeps_the_canvas_size() {
         let image = RgbaImage::from_pixel(20, 10, Rgba([10, 20, 30, 255]));
-        let zoomed_out = apply_transform(
+        let zoomed = apply_transform(
             image,
             Transform {
                 quarter_turns: 0,
                 tilt_degrees: 0.0,
-                zoom: 0.5,
+                zoom: 2.0,
             },
         );
-        assert_eq!(zoomed_out.dimensions(), (20, 10));
-        assert_eq!(zoomed_out.get_pixel(0, 0), &Rgba([255, 255, 255, 255]));
-        assert_eq!(zoomed_out.get_pixel(10, 5), &Rgba([10, 20, 30, 255]));
+        assert_eq!(zoomed.dimensions(), (20, 10));
+        assert!(
+            zoomed
+                .pixels()
+                .all(|pixel| *pixel == Rgba([10, 20, 30, 255]))
+        );
     }
 }

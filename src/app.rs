@@ -1496,8 +1496,8 @@ impl CropScanApp {
         };
         let width = bounds.size.width.as_f32().max(1.0);
         let fraction = ((position.x - bounds.left()).as_f32() / width).clamp(0.0, 1.0);
-        let zoom = MIN_ZOOM * (MAX_ZOOM / MIN_ZOOM).powf(fraction);
-        let zoom = (zoom * 20.0).round() / 20.0;
+        let zoom = MIN_ZOOM + fraction * (MAX_ZOOM - MIN_ZOOM);
+        let zoom = (zoom * 100.0).round() / 100.0;
         let Some(crop) = self.crops.iter_mut().find(|crop| crop.id == id) else {
             return;
         };
