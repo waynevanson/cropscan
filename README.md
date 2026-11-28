@@ -84,7 +84,9 @@ MyScanProject/
 Choose **Save** the first time to pick a project folder. After that, changes are
 written to the project automatically. **Save as...** copies the project to a new
 folder, including all of its PDFs. **Open...** loads a project folder and
-restores every PDF, crop, buffer selection, rotation, tilt, and zoom.
+restores every PDF, crop, buffer selection, rotation, tilt, and zoom. When no
+path is given on the command line, CropScan reopens the project that was open
+when it last exited.
 
 Imported PDFs are copied into the project so reopening a project does not depend
 on the original files still being in the same place. PDFs are named by a stable

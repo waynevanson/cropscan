@@ -79,7 +79,10 @@ fn main() {
                         import_app.update(cx, |app, cx| app.pick_pdfs(cx)).ok();
                     });
 
-                    if let Some(path) = initial_path.clone() {
+                    let startup_path = initial_path
+                        .clone()
+                        .or_else(window_state::load_recent_project);
+                    if let Some(path) = startup_path {
                         app.update(cx, |app, cx| app.open_any_path(path, cx));
                     }
                     app

@@ -275,9 +275,6 @@ pub struct CropScanApp {
     thumbnails: HashMap<u64, Arc<RenderImage>>,
     /// Full-resolution render for the open selection page.
     detail_image: Option<DetailImage>,
-    /// Throwaway low-resolution render used while a transformation slider is
-    /// being dragged, so the control stays responsive.
-    detail_preview: Option<(u64, Arc<RenderImage>)>,
     detail_loading: Option<u64>,
     detail_generation: u64,
     next_crop_id: u64,
@@ -356,7 +353,6 @@ impl CropScanApp {
             crops: Vec::new(),
             thumbnails: HashMap::new(),
             detail_image: None,
-            detail_preview: None,
             detail_loading: None,
             detail_generation: 0,
             next_crop_id: 1,
@@ -550,7 +546,10 @@ impl CropScanApp {
                 this.saving_project = false;
                 match result {
                     Ok(()) => {
-                        this.project_dir = Some(dir);
+                        this.project_dir = Some(dir.clone());
+                        if let Err(err) = window_state::save_recent_project(&dir) {
+                            log::warn!("failed to remember the recent project: {err:#}");
+                        }
                         if this.revision == revision {
                             this.dirty = false;
                             this.status = format!(
@@ -676,6 +675,9 @@ impl CropScanApp {
             .map(|page_count| loaded.current_page.min(page_count - 1))
             .unwrap_or(0);
         self.project_dir = Some(loaded.dir.clone());
+        if let Err(err) = window_state::save_recent_project(&loaded.dir) {
+            log::warn!("failed to remember the recent project: {err:#}");
+        }
         self.dirty = false;
         self.page_generation += 1;
         self.page_preview = None;
@@ -1194,16 +1196,13 @@ impl CropScanApp {
     // Selection page rendering
     // ---------------------------------------------------------------------
 
-    /// Returns the image the selection page should show: the full-resolution
-    /// render when it is ready, a cheap thumbnail render while a slider is being
-    /// dragged, and the grid thumbnail as a last resort.
+    /// Returns the image the selection page should show: a low-resolution
+    /// thumbnail while a slider is being dragged, the full-resolution render
+    /// when it is ready, and the grid thumbnail as a last resort.
     fn detail_render(&self, id: u64) -> Option<Arc<RenderImage>> {
         let dragging = self.tilt_drag_crop == Some(id) || self.zoom_drag_crop == Some(id);
-        if dragging
-            && let Some((preview_id, render)) = self.detail_preview.as_ref()
-            && *preview_id == id
-        {
-            return Some(render.clone());
+        if dragging && let Some(thumbnail) = self.thumbnails.get(&id) {
+            return Some(thumbnail.clone());
         }
 
         self.detail_image
@@ -1227,7 +1226,6 @@ impl CropScanApp {
         self.detail_generation += 1;
         let generation = self.detail_generation;
         self.detail_image = None;
-        self.detail_preview = None;
         self.detail_loading = Some(id);
 
         let Some(crop) = self.crops.iter().find(|crop| crop.id == id) else {
@@ -1286,14 +1284,12 @@ impl CropScanApp {
             base,
             render,
         });
-        self.detail_preview = None;
         cx.notify();
     }
 
-    /// Applies a transformation change to the open selection page. Slider drags
-    /// use the low-resolution crop so the control keeps up with the pointer, and
-    /// the full-resolution render is rebuilt when the drag finishes.
-    fn refresh_detail(&mut self, interactive: bool) {
+    /// Rebuilds the selection page render from the full-resolution crop. Slider
+    /// drags use the thumbnail instead, so only update this once a drag ends.
+    fn refresh_detail(&mut self) {
         let Some(id) = self.open_selection else {
             return;
         };
@@ -1301,17 +1297,6 @@ impl CropScanApp {
             return;
         };
         let transform = crop.transform;
-        let thumbnail = crop.thumb_source.clone();
-
-        if interactive {
-            self.detail_preview = thumbnail.map(|base| {
-                let render = render_image(apply_transform((*base).clone(), transform));
-                (id, render)
-            });
-            return;
-        }
-
-        self.detail_preview = None;
 
         // The full-resolution base may still be rendering, in which case
         // `rebuild_crop_thumbnail` has already refreshed the low-resolution
@@ -1330,7 +1315,6 @@ impl CropScanApp {
     fn release_detail_image(&mut self) {
         if self.open_selection.is_none() {
             self.detail_image = None;
-            self.detail_preview = None;
             self.detail_loading = None;
         }
     }
@@ -1671,7 +1655,7 @@ impl CropScanApp {
             crop.transform.rotate_ccw();
         }
         self.rebuild_crop_thumbnail(id);
-        self.refresh_detail(false);
+        self.refresh_detail();
         self.status = "Updated the selection transformation.".into();
         self.mark_dirty(cx);
     }
@@ -1703,7 +1687,6 @@ impl CropScanApp {
         }
         crop.transform.zoom = zoom;
         self.rebuild_crop_thumbnail(id);
-        self.refresh_detail(true);
         cx.notify();
     }
 
@@ -1717,7 +1700,7 @@ impl CropScanApp {
             .find(|crop| crop.id == id)
             .map(|crop| crop.transform.zoom)
             .unwrap_or(1.0);
-        self.refresh_detail(false);
+        self.refresh_detail();
         self.status = format!("Selection zoom set to {:.0}%.", zoom * 100.0);
         self.mark_dirty(cx);
     }
@@ -1759,7 +1742,6 @@ impl CropScanApp {
         }
         crop.transform.tilt_degrees = degrees;
         self.rebuild_crop_thumbnail(id);
-        self.refresh_detail(true);
         cx.notify();
     }
 
@@ -1773,7 +1755,7 @@ impl CropScanApp {
             .find(|crop| crop.id == id)
             .map(|crop| crop.transform.tilt_degrees)
             .unwrap_or(0.0);
-        self.refresh_detail(false);
+        self.refresh_detail();
         self.status = format!("Selection tilt set to {tilt:+.0} degrees.");
         self.mark_dirty(cx);
     }
@@ -1795,7 +1777,7 @@ impl CropScanApp {
         };
         crop.transform.reset();
         self.rebuild_crop_thumbnail(id);
-        self.refresh_detail(false);
+        self.refresh_detail();
         self.status = "Reset the selection transformations.".into();
         self.mark_dirty(cx);
     }
@@ -2682,7 +2664,7 @@ impl CropScanApp {
             .flex()
             .flex_col()
             .bg(theme.sidebar_bg)
-            .border_1()
+            .border_r_1()
             .border_color(theme.border)
             .child(
                 div()
@@ -3280,7 +3262,7 @@ impl CropScanApp {
                     .px_4()
                     .py_3()
                     .bg(theme.panel_bg)
-                    .border_1()
+                    .border_b_1()
                     .border_color(theme.border)
                     .text_color(theme.text)
                     .child(
@@ -3379,7 +3361,7 @@ impl CropScanApp {
                     .px_4()
                     .py_3()
                     .bg(theme.panel_bg)
-                    .border_1()
+                    .border_b_1()
                     .border_color(theme.border)
                     .text_color(theme.text)
                     .child(
@@ -3464,6 +3446,7 @@ impl CropScanApp {
                             .border_1()
                             .border_color(theme.border)
                             .bg(theme.panel_bg)
+                            .text_color(theme.text)
                             .child(section_label("TRANSFORMATIONS", theme))
                             .child(
                                 div()
@@ -3607,12 +3590,6 @@ impl CropScanApp {
                                             )
                                             .child(tilt_slider),
                                     ),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted)
-                                    .child("Transformations apply only to this selection."),
                             ),
                     ),
             )
@@ -3685,7 +3662,7 @@ impl CropScanApp {
                     .px_4()
                     .py_3()
                     .bg(theme.panel_bg)
-                    .border_1()
+                    .border_b_1()
                     .border_color(theme.border)
                     .text_color(theme.text)
                     .children(back)
@@ -3737,7 +3714,7 @@ impl CropScanApp {
                     .px_4()
                     .py_3()
                     .bg(theme.panel_bg)
-                    .border_1()
+                    .border_b_1()
                     .border_color(theme.border)
                     .text_color(theme.text)
                     .children(back)

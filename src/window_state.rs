@@ -1,6 +1,9 @@
 //! Small persisted state for the main desktop window.
 
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result};
 use gpui::{Bounds, Point, WindowBounds, px, size};
@@ -9,6 +12,9 @@ use serde::{Deserialize, Serialize};
 const MIN_WIDTH: f32 = 480.0;
 const MIN_HEIGHT: f32 = 320.0;
 const MAX_DIMENSION: f32 = 20_000.0;
+
+const WINDOW_STATE_FILE: &str = "window.json";
+const RECENT_PROJECT_FILE: &str = "last-project.json";
 
 #[derive(Debug, Serialize, Deserialize)]
 struct SavedWindow {
@@ -20,9 +26,14 @@ struct SavedWindow {
     maximized: bool,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+struct SavedRecentProject {
+    project: PathBuf,
+}
+
 /// Reads the window bounds from the user's config directory, if valid.
 pub fn load() -> Option<WindowBounds> {
-    let path = state_path()?;
+    let path = state_path(WINDOW_STATE_FILE)?;
     let json = fs::read_to_string(path).ok()?;
     let saved: SavedWindow = serde_json::from_str(&json).ok()?;
     if !saved.x.is_finite()
@@ -54,9 +65,17 @@ pub fn load() -> Option<WindowBounds> {
     })
 }
 
+/// Reads the project folder that was open when CropScan last exited.
+pub fn load_recent_project() -> Option<PathBuf> {
+    let path = state_path(RECENT_PROJECT_FILE)?;
+    let json = fs::read_to_string(path).ok()?;
+    let saved: SavedRecentProject = serde_json::from_str(&json).ok()?;
+    saved.project.is_dir().then_some(saved.project)
+}
+
 /// Saves the current windowed/restore bounds.
 pub fn save(bounds: WindowBounds) -> Result<()> {
-    let Some(path) = state_path() else {
+    let Some(path) = state_path(WINDOW_STATE_FILE) else {
         return Ok(());
     };
     let (bounds, maximized) = match bounds {
@@ -73,16 +92,34 @@ pub fn save(bounds: WindowBounds) -> Result<()> {
     };
     let json = serde_json::to_vec_pretty(&saved).context("could not serialize window state")?;
 
+    write_state_file(&path, &json).context("could not save the window state")
+}
+
+/// Remembers the project folder so the next launch can reopen it.
+pub fn save_recent_project(project: &Path) -> Result<()> {
+    let Some(path) = state_path(RECENT_PROJECT_FILE) else {
+        return Ok(());
+    };
+    let project = project
+        .canonicalize()
+        .unwrap_or_else(|_| project.to_path_buf());
+    let json = serde_json::to_vec_pretty(&SavedRecentProject { project })
+        .context("could not serialize the recent project")?;
+
+    write_state_file(&path, &json).context("could not save the recent project")
+}
+
+fn write_state_file(path: &Path, contents: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .with_context(|| format!("could not create the config folder {}", parent.display()))?;
     }
-    fs::write(&path, json)
-        .with_context(|| format!("could not save the window state at {}", path.display()))
+    fs::write(path, contents)
+        .with_context(|| format!("could not write the state file at {}", path.display()))
 }
 
-fn state_path() -> Option<PathBuf> {
-    config_dir().map(|dir| dir.join("window.json"))
+fn state_path(file: &str) -> Option<PathBuf> {
+    config_dir().map(|dir| dir.join(file))
 }
 
 fn config_dir() -> Option<PathBuf> {
