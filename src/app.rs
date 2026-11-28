@@ -9,11 +9,11 @@ use std::{
 
 use anyhow::{Context as _, Result, bail};
 use gpui::{
-    AnyElement, BorderStyle, Bounds, Context, Corners, CursorStyle, Decorations, Div, FontWeight,
-    Hsla, ImageSource, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
-    PathPromptOptions, Pixels, Point, Render, RenderImage, ResizeEdge, SharedString, Stateful,
-    Subscription, Task, Window, WindowAppearance, WindowBounds, canvas, div, fill, img, outline,
-    prelude::*, px, rgb,
+    AnyElement, BorderStyle, Bounds, ClickEvent, Context, Corners, CursorStyle, Decorations, Div,
+    FontWeight, Hsla, ImageSource, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ObjectFit, PathPromptOptions, Pixels, Point, Render, RenderImage, ResizeEdge, SharedString,
+    Stateful, Subscription, Task, Window, WindowAppearance, WindowBounds, canvas, div, fill, img,
+    outline, prelude::*, px, rgb,
 };
 use image::RgbaImage;
 use smallvec::smallvec;
@@ -52,6 +52,66 @@ struct PagePreview {
 struct DragSelection {
     start: NormPoint,
     current: NormPoint,
+}
+
+/// One of the eight grips on a crop rectangle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CropHandle {
+    TopLeft,
+    Top,
+    TopRight,
+    Right,
+    BottomRight,
+    Bottom,
+    BottomLeft,
+    Left,
+}
+
+impl CropHandle {
+    const ALL: [Self; 8] = [
+        Self::TopLeft,
+        Self::Top,
+        Self::TopRight,
+        Self::Right,
+        Self::BottomRight,
+        Self::Bottom,
+        Self::BottomLeft,
+        Self::Left,
+    ];
+
+    fn moves_left(self) -> bool {
+        matches!(self, Self::TopLeft | Self::Left | Self::BottomLeft)
+    }
+
+    fn moves_right(self) -> bool {
+        matches!(self, Self::TopRight | Self::Right | Self::BottomRight)
+    }
+
+    fn moves_top(self) -> bool {
+        matches!(self, Self::TopLeft | Self::Top | Self::TopRight)
+    }
+
+    fn moves_bottom(self) -> bool {
+        matches!(self, Self::BottomLeft | Self::Bottom | Self::BottomRight)
+    }
+
+    fn cursor(self) -> CursorStyle {
+        match self {
+            Self::TopLeft | Self::BottomRight => CursorStyle::ResizeUpLeftDownRight,
+            Self::TopRight | Self::BottomLeft => CursorStyle::ResizeUpRightDownLeft,
+            Self::Top | Self::Bottom => CursorStyle::ResizeUpDown,
+            Self::Left | Self::Right => CursorStyle::ResizeLeftRight,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct CropResize {
+    crop_id: u64,
+    handle: CropHandle,
+    start: NormPoint,
+    original: NormRect,
+    current: NormRect,
 }
 
 #[derive(Clone)]
@@ -153,7 +213,13 @@ pub struct CropScanApp {
     next_crop_id: u64,
 
     pending_drag: Option<DragSelection>,
+    active_resize: Option<CropResize>,
+    hover_handle: Option<(u64, CropHandle)>,
     canvas_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    open_buffer: Option<usize>,
+    project_output_expanded: bool,
+    pdf_files_expanded: bool,
+    buffer_selections_expanded: bool,
 
     save_dir: Option<PathBuf>,
     busy: bool,
@@ -209,7 +275,13 @@ impl CropScanApp {
             thumbnails: HashMap::new(),
             next_crop_id: 1,
             pending_drag: None,
+            active_resize: None,
+            hover_handle: None,
             canvas_bounds: Rc::new(RefCell::new(None)),
+            open_buffer: None,
+            project_output_expanded: true,
+            pdf_files_expanded: true,
+            buffer_selections_expanded: true,
             save_dir: default_output_dir(),
             busy: false,
             saving_project: false,
@@ -506,6 +578,9 @@ impl CropScanApp {
         self.page_error = None;
         self.page_loading = false;
         self.pending_drag = None;
+        self.active_resize = None;
+        self.hover_handle = None;
+        self.open_buffer = None;
         self.save_dir = loaded.output_dir.or_else(default_output_dir);
 
         let project_name = loaded
@@ -703,6 +778,7 @@ impl CropScanApp {
         if let Some(document_id) = last_imported {
             self.current_document_id = Some(document_id);
             self.current_page = 0;
+            self.open_buffer = None;
             self.render_current_page(cx);
         }
 
@@ -773,6 +849,8 @@ impl CropScanApp {
                 self.page_error = None;
                 self.page_preview = None;
                 self.pending_drag = None;
+                self.active_resize = None;
+                self.hover_handle = None;
             }
         }
 
@@ -795,6 +873,7 @@ impl CropScanApp {
 
         self.current_document_id = Some(document_id);
         self.current_page = 0;
+        self.open_buffer = None;
         self.render_current_page(cx);
         self.mark_dirty(cx);
     }
@@ -822,6 +901,8 @@ impl CropScanApp {
             self.page_error = None;
             self.page_preview = None;
             self.pending_drag = None;
+            self.active_resize = None;
+            self.hover_handle = None;
             cx.notify();
             return;
         };
@@ -838,6 +919,8 @@ impl CropScanApp {
         self.page_error = None;
         self.page_preview = None;
         self.pending_drag = None;
+        self.active_resize = None;
+        self.hover_handle = None;
         cx.notify();
 
         cx.spawn(async move |this, cx| {
@@ -1016,6 +1099,7 @@ impl CropScanApp {
         let changed = self.current_document_id != Some(document_id) || self.current_page != page;
         self.current_document_id = Some(document_id);
         self.current_page = page;
+        self.open_buffer = None;
         if changed || self.page_preview.is_none() {
             self.render_current_page(cx);
         }
@@ -1160,6 +1244,9 @@ impl CropScanApp {
         let index = self.buffers.len();
         self.buffers.push(BufferSection::new(index));
         self.selected_buffer = index;
+        if self.open_buffer.is_some() {
+            self.open_buffer = Some(index);
+        }
         self.status = format!("Added Buffer {}.", index + 1);
         self.mark_dirty(cx);
     }
@@ -1181,8 +1268,53 @@ impl CropScanApp {
             }
         }
         self.selected_buffer = removed.min(self.buffers.len() - 1);
+        self.open_buffer = match self.open_buffer {
+            Some(open) if open == removed => None,
+            Some(open) if open > removed => Some(open - 1),
+            other => other,
+        };
         self.rebuild_all_thumbnails();
         self.status = "Removed buffer; its crops were moved to the neighbouring buffer.".into();
+        self.mark_dirty(cx);
+    }
+
+    fn open_buffer_page(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index >= self.buffers.len() {
+            return;
+        }
+        self.selected_buffer = index;
+        self.open_buffer = Some(index);
+        self.pending_drag = None;
+        self.active_resize = None;
+        self.hover_handle = None;
+        self.status = format!(
+            "Showing all {} selection(s) in {}.",
+            self.buffer_crop_count(index),
+            self.buffers[index].name
+        );
+        self.mark_dirty(cx);
+    }
+
+    fn close_buffer_page(&mut self, cx: &mut Context<Self>) {
+        self.open_buffer = None;
+        cx.notify();
+    }
+
+    fn buffer_crop_count(&self, index: usize) -> usize {
+        self.crops
+            .iter()
+            .filter(|crop| crop.buffer == index)
+            .count()
+    }
+
+    fn select_buffer(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index >= self.buffers.len() {
+            return;
+        }
+        self.selected_buffer = index;
+        if self.open_buffer.is_some() {
+            self.open_buffer = Some(index);
+        }
         self.mark_dirty(cx);
     }
 
@@ -1277,6 +1409,34 @@ impl CropScanApp {
         if self.busy || self.page_preview.is_none() {
             return;
         }
+
+        if let Some((crop_id, handle)) = self.crop_handle_at(event.position) {
+            let Some(start) = self.normalised_raw(event.position) else {
+                return;
+            };
+            let Some(original) = self
+                .crops
+                .iter()
+                .find(|crop| crop.id == crop_id)
+                .map(|crop| crop.rect)
+            else {
+                return;
+            };
+
+            self.active_resize = Some(CropResize {
+                crop_id,
+                handle,
+                start,
+                original,
+                current: original,
+            });
+            self.pending_drag = None;
+            self.hover_handle = Some((crop_id, handle));
+            self.status = "Drag the handle to resize the selection.".into();
+            cx.notify();
+            return;
+        }
+
         let Some(position) = self.normalised_at(event.position, false) else {
             return;
         };
@@ -1285,7 +1445,9 @@ impl CropScanApp {
             start: position,
             current: position,
         });
-        self.status = "Drag to size the crop.".into();
+        self.active_resize = None;
+        self.hover_handle = None;
+        self.status = "Drag to size the crop, then release over the page background.".into();
         cx.notify();
     }
 
@@ -1295,15 +1457,37 @@ impl CropScanApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(mut drag) = self.pending_drag else {
+        if let Some(mut drag) = self.pending_drag {
+            let Some(position) = self.normalised_at(event.position, true) else {
+                return;
+            };
+            drag.current = position;
+            self.pending_drag = Some(drag);
+            cx.notify();
             return;
-        };
-        let Some(position) = self.normalised_at(event.position, true) else {
+        }
+
+        if let Some(mut resize) = self.active_resize {
+            let Some(position) = self.normalised_raw(event.position) else {
+                return;
+            };
+            let delta = NormPoint {
+                x: position.x - resize.start.x,
+                y: position.y - resize.start.y,
+            };
+            let (min_width, min_height) = self.minimum_crop_fraction();
+            resize.current =
+                resized_rect(resize.original, resize.handle, delta, min_width, min_height);
+            self.active_resize = Some(resize);
+            cx.notify();
             return;
-        };
-        drag.current = position;
-        self.pending_drag = Some(drag);
-        cx.notify();
+        }
+
+        let hovered = self.crop_handle_at(event.position);
+        if hovered != self.hover_handle {
+            self.hover_handle = hovered;
+            cx.notify();
+        }
     }
 
     fn on_page_mouse_up(
@@ -1312,14 +1496,60 @@ impl CropScanApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.pending_drag.is_some() {
+            self.finish_pending_selection(event.position, cx);
+        } else if self.active_resize.is_some() {
+            self.finish_crop_resize(event.position, cx);
+        }
+    }
+
+    fn on_page_mouse_up_out(
+        &mut self,
+        event: &MouseUpEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Releasing over the background around the PDF still completes the
+        // crop, clamping the rectangle to the page edge.
+        let inside_canvas = self
+            .canvas_bounds
+            .borrow()
+            .is_some_and(|bounds| bounds.contains(&event.position));
+        if inside_canvas {
+            if self.finish_pending_selection(event.position, cx) {
+                return;
+            }
+            if self.active_resize.is_some() {
+                self.finish_crop_resize(event.position, cx);
+                return;
+            }
+        }
+
+        let cancelled_drag = self.pending_drag.take().is_some();
+        let cancelled_resize = self.active_resize.take().is_some();
+        if cancelled_drag || cancelled_resize {
+            self.status = "Selection cancelled: release over the page background to finish.".into();
+            cx.notify();
+        }
+    }
+
+    fn finish_pending_selection(
+        &mut self,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(mut drag) = self.pending_drag.take() else {
-            return;
+            return false;
         };
-        let Some(position) = self.normalised_at(event.position, true) else {
-            return;
+        let Some(position) = self.normalised_at(position, true) else {
+            return true;
         };
         drag.current = position;
+        self.commit_new_selection(drag, cx);
+        true
+    }
 
+    fn commit_new_selection(&mut self, drag: DragSelection, cx: &mut Context<Self>) {
         let Some(document_id) = self.current_document_id else {
             return;
         };
@@ -1382,16 +1612,124 @@ impl CropScanApp {
         self.mark_dirty(cx);
     }
 
-    fn on_page_mouse_up_out(
-        &mut self,
-        _event: &MouseUpEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.pending_drag.take().is_some() {
-            self.status = "Selection cancelled: release inside the page image.".into();
-            cx.notify();
+    fn finish_crop_resize(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(mut resize) = self.active_resize.take() else {
+            return;
+        };
+        if let Some(position) = self.normalised_raw(position) {
+            let delta = NormPoint {
+                x: position.x - resize.start.x,
+                y: position.y - resize.start.y,
+            };
+            let (min_width, min_height) = self.minimum_crop_fraction();
+            resize.current =
+                resized_rect(resize.original, resize.handle, delta, min_width, min_height);
         }
+        self.commit_crop_resize(resize, cx);
+    }
+
+    fn commit_crop_resize(&mut self, resize: CropResize, cx: &mut Context<Self>) {
+        let Some(index) = self.crops.iter().position(|crop| crop.id == resize.crop_id) else {
+            return;
+        };
+        let (document_id, page, buffer) = {
+            let crop = &self.crops[index];
+            (crop.document_id, crop.page, crop.buffer)
+        };
+        let Some((width, height)) = self
+            .page_preview
+            .as_ref()
+            .map(|preview| preview.bitmap.dimensions())
+        else {
+            return;
+        };
+
+        if resize.current.is_too_small(width, height) {
+            self.status = "The crop would be too small. Resize it a little larger.".into();
+            cx.notify();
+            return;
+        }
+
+        if self.crops.iter().any(|crop| {
+            crop.id != resize.crop_id
+                && crop.document_id == document_id
+                && crop.page == page
+                && crop.rect.overlaps(&resize.current)
+        }) {
+            self.status =
+                "Crops on the same page may not overlap. The crop was not resized.".into();
+            cx.notify();
+            return;
+        }
+
+        let Some(thumb_source) = self.make_thumbnail_source(resize.current) else {
+            self.status = "Could not extract that region from the rendered page.".into();
+            cx.notify();
+            return;
+        };
+
+        self.crops[index].rect = resize.current;
+        self.crops[index].thumb_source = Some(thumb_source);
+        self.rebuild_buffer_thumbnails(buffer);
+        self.status = format!("Resized the selection on page {}.", page + 1);
+        self.mark_dirty(cx);
+    }
+
+    fn crop_handle_at(&self, position: Point<Pixels>) -> Option<(u64, CropHandle)> {
+        let bounds = (*self.canvas_bounds.borrow())?;
+        let aspect = self.current_page_aspect()?;
+        let image = fit_bounds(bounds, aspect);
+        let document_id = self.current_document_id?;
+        let x = position.x.as_f32();
+        let y = position.y.as_f32();
+        const HIT_RADIUS: f32 = 10.0;
+
+        for crop in self.crops.iter().rev() {
+            if crop.document_id != document_id || crop.page != self.current_page {
+                continue;
+            }
+            let crop_bounds = norm_to_bounds(image, crop.rect);
+            for handle in CropHandle::ALL {
+                let center = crop_handle_center(crop_bounds, handle);
+                if (x - center.x.as_f32()).abs() <= HIT_RADIUS
+                    && (y - center.y.as_f32()).abs() <= HIT_RADIUS
+                {
+                    return Some((crop.id, handle));
+                }
+            }
+        }
+        None
+    }
+
+    fn minimum_crop_fraction(&self) -> (f32, f32) {
+        self.page_preview
+            .as_ref()
+            .map(|preview| {
+                let width = preview.bitmap.width().max(1) as f32;
+                let height = preview.bitmap.height().max(1) as f32;
+                (8.0 / width, 8.0 / height)
+            })
+            .unwrap_or((0.005, 0.005))
+    }
+
+    fn page_cursor(&self) -> CursorStyle {
+        if let Some(resize) = self.active_resize {
+            resize.handle.cursor()
+        } else if let Some((_, handle)) = self.hover_handle {
+            handle.cursor()
+        } else {
+            CursorStyle::Crosshair
+        }
+    }
+
+    fn normalised_raw(&self, position: Point<Pixels>) -> Option<NormPoint> {
+        let bounds = (*self.canvas_bounds.borrow())?;
+        let aspect = self.current_page_aspect()?;
+        let image = fit_bounds(bounds, aspect);
+        Some(NormPoint {
+            x: (position.x - image.left()) / image.size.width,
+            y: (position.y - image.top()) / image.size.height,
+        })
     }
 
     fn normalised_at(&self, position: Point<Pixels>, clamp: bool) -> Option<NormPoint> {
@@ -1531,576 +1869,15 @@ impl CropScanApp {
     }
 
     fn render_sidebar(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let mut content = div().flex().flex_col().gap_4().p_4().text_color(theme.text);
-
-        // Project controls
-        let project_name = self
-            .project_dir
-            .as_ref()
-            .and_then(|path| path.file_name())
-            .and_then(|name| name.to_str())
-            .unwrap_or("Unsaved project")
-            .to_string();
-        let project_hint = self
-            .project_dir
-            .as_ref()
-            .map(|path| path.display().to_string())
-            .unwrap_or_else(|| "Save the project to keep its PDFs and selections.".into());
-        let dirty_label = if self.project_dir.is_none() {
-            if self.documents.is_empty() {
-                "No folder"
-            } else {
-                "Not saved"
-            }
-        } else if self.dirty {
-            "Unsaved changes"
-        } else {
-            "Saved"
-        };
-
-        content = content.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(section_label("PROJECT", theme))
-                        .child(div().text_xs().text_color(theme.muted).child(dirty_label)),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .truncate()
-                        .child(project_name),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted)
-                        .truncate()
-                        .child(project_hint),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(
-                            action_button("Save", !self.busy, theme)
-                                .id("save-project")
-                                .when(!self.busy, |button| {
-                                    button.on_click(
-                                        cx.listener(|this, _, _, cx| this.save_project(cx)),
-                                    )
-                                }),
-                        )
-                        .child(
-                            action_button("Save as...", !self.busy, theme)
-                                .id("save-project-as")
-                                .when(!self.busy, |button| {
-                                    button.on_click(
-                                        cx.listener(|this, _, _, cx| this.pick_save_project_as(cx)),
-                                    )
-                                }),
-                        )
-                        .child(
-                            action_button("Open...", !self.busy, theme)
-                                .id("open-project")
-                                .when(!self.busy, |button| {
-                                    button.on_click(
-                                        cx.listener(|this, _, _, cx| this.pick_open_project(cx)),
-                                    )
-                                }),
-                        ),
-                ),
-        );
-
-        // Imported PDFs
-        let mut document_rows = Vec::new();
-        for (index, document) in self.documents.iter().enumerate() {
-            let document_id = document.id;
-            let selected = self.current_document_id == Some(document_id);
-            let color = buffer_color(index);
-            let page_count = document.page_sizes.len();
-            let name = document.name.clone();
-            let selection_count = self
-                .crops
-                .iter()
-                .filter(|crop| crop.document_id == document_id)
-                .count();
-
-            let row =
-                div()
-                    .id(("document-row", document_id))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(if selected {
-                        color.opacity(0.8)
-                    } else {
-                        theme.border
-                    })
-                    .bg(if selected {
-                        color.opacity(0.08)
-                    } else {
-                        theme.panel_bg
-                    })
-                    .child(
-                        div()
-                            .id(("select-document", document_id))
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .flex_1()
-                            .min_w_0()
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.select_document(document_id, cx)
-                            }))
-                            .child(div().w(px(9.0)).h(px(9.0)).rounded_full().bg(color))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .truncate()
-                                            .child(name),
-                                    )
-                                    .child(div().text_xs().text_color(theme.muted).child(format!(
-                                        "{} page{} · {} crop{}",
-                                        page_count,
-                                        if page_count == 1 { "" } else { "s" },
-                                        selection_count,
-                                        if selection_count == 1 { "" } else { "s" }
-                                    ))),
-                            ),
-                    )
-                    .child(
-                        action_button("Remove", !self.busy, theme)
-                            .id(("remove-document", document_id))
-                            .when(!self.busy, |button| {
-                                button.on_click(cx.listener(move |this, _, _, cx| {
-                                    this.remove_document(document_id, cx)
-                                }))
-                            }),
-                    )
-                    .into_any_element();
-            document_rows.push(row);
-        }
-
-        let mut documents_section = div().flex().flex_col().gap_2().child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(section_label("PDF FILES", theme))
-                .child(
-                    action_button("Import...", !self.busy, theme)
-                        .id("import-pdf")
-                        .when(!self.busy, |button| {
-                            button.on_click(cx.listener(|this, _, _, cx| this.pick_pdfs(cx)))
-                        }),
-                ),
-        );
-
-        if document_rows.is_empty() {
-            documents_section = documents_section.child(
-                div()
-                    .p_3()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(theme.border)
-                    .text_xs()
-                    .text_color(theme.muted)
-                    .child("No PDFs imported yet."),
-            );
-        } else {
-            documents_section =
-                documents_section.child(div().flex().flex_col().gap_2().children(document_rows));
-        }
-        content = content.child(documents_section);
-
-        // Buffers heading + list
-        content = content.child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(section_label("BUFFER SECTIONS", theme))
-                .child(
-                    action_button("Add buffer", !self.busy, theme)
-                        .id("add-buffer")
-                        .when(!self.busy, |button| {
-                            button.on_click(cx.listener(|this, _, _, cx| this.add_buffer(cx)))
-                        }),
-                ),
-        );
-
-        let mut buffer_rows = Vec::new();
-        for (index, buffer) in self.buffers.iter().enumerate() {
-            let count = self
-                .crops
-                .iter()
-                .filter(|crop| crop.buffer == index)
-                .count();
-            let selected = index == self.selected_buffer;
-            let color = buffer_color(index);
-            let row = div()
-                .id(("buffer-row", index))
-                .flex()
-                .items_center()
-                .justify_between()
-                .px_3()
-                .py_2()
-                .rounded_md()
-                .border_1()
-                .border_color(if selected {
-                    color.opacity(0.8)
-                } else {
-                    theme.border
-                })
-                .bg(if selected {
-                    color.opacity(0.08)
-                } else {
-                    theme.panel_bg
-                })
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.selected_buffer = index;
-                    this.mark_dirty(cx);
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(div().w(px(9.0)).h(px(9.0)).rounded_full().bg(color))
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(buffer.name.clone()),
-                        ),
-                )
-                .child(div().text_xs().text_color(theme.muted).child(format!(
-                    "{} crop{}",
-                    count,
-                    if count == 1 { "" } else { "s" }
-                )))
-                .into_any_element();
-            buffer_rows.push(row);
-        }
-        content = content.child(div().flex().flex_col().gap_2().children(buffer_rows));
-
-        // Selected buffer transform controls
-        if let Some(buffer) = self.buffers.get(self.selected_buffer) {
-            let transform = buffer.transform;
-            let can_delete = self.buffers.len() > 1 && !self.busy;
-            let controls =
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .p_3()
-                    .rounded_md()
-                    .bg(theme.panel_bg)
-                    .border_1()
-                    .border_color(theme.border)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.muted)
-                                    .child("OUTPUT ORIENTATION"),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted)
-                                    .child(format!("{} deg", transform.rotation_degrees())),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                action_button("Rotate -90", !self.busy, theme)
-                                    .id(("rotate-ccw", self.selected_buffer))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.rotate_selected_buffer(false, cx)
-                                    })),
-                            )
-                            .child(
-                                action_button("Rotate +90", !self.busy, theme)
-                                    .id(("rotate-cw", self.selected_buffer))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.rotate_selected_buffer(true, cx)
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(div().text_xs().text_color(theme.muted).child("Tilt"))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(format!("{:+.1} deg", transform.tilt_degrees)),
-                            )
-                            .child(div().flex_1())
-                            .child(
-                                action_button("Reset", !self.busy, theme)
-                                    .id(("transform-reset", self.selected_buffer))
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| {
-                                            this.reset_selected_buffer(cx)
-                                        }),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                action_button("-5", !self.busy, theme)
-                                    .id(("tilt-minus-5", self.selected_buffer))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.tilt_selected_buffer(-5.0, cx)
-                                    })),
-                            )
-                            .child(
-                                action_button("-0.5", !self.busy, theme)
-                                    .id(("tilt-minus", self.selected_buffer))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.tilt_selected_buffer(-0.5, cx)
-                                    })),
-                            )
-                            .child(
-                                action_button("+0.5", !self.busy, theme)
-                                    .id(("tilt-plus", self.selected_buffer))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.tilt_selected_buffer(0.5, cx)
-                                    })),
-                            )
-                            .child(
-                                action_button("+5", !self.busy, theme)
-                                    .id(("tilt-plus-5", self.selected_buffer))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.tilt_selected_buffer(5.0, cx)
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted)
-                            .child("Rotation and tilt apply to every crop in this buffer."),
-                    )
-                    .child(
-                        action_button("Delete this buffer", can_delete, theme)
-                            .id(("delete-buffer", self.selected_buffer))
-                            .when(can_delete, |button| {
-                                button.on_click(
-                                    cx.listener(|this, _, _, cx| this.delete_selected_buffer(cx)),
-                                )
-                            }),
-                    );
-            content = content.child(controls);
-        }
-
-        // Selections in the selected buffer
-        let selection_count = self
-            .crops
-            .iter()
-            .filter(|crop| crop.buffer == self.selected_buffer)
-            .count();
-        content = content.child(
-            div().flex().flex_col().gap_2().child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(section_label("SELECTIONS IN BUFFER", theme))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted)
-                            .child(format!("{selection_count}")),
-                    ),
-            ),
-        );
-
-        if selection_count == 0 {
-            content = content.child(
-                div()
-                    .p_3()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(theme.border)
-                    .text_xs()
-                    .text_color(theme.muted)
-                    .child("Drag a rectangle on the page to add a crop to this buffer."),
-            );
-        } else {
-            let mut crop_rows = Vec::new();
-            for crop in self
-                .crops
-                .iter()
-                .filter(|crop| crop.buffer == self.selected_buffer)
-            {
-                let id = crop.id;
-                let page = crop.page;
-                let document_id = crop.document_id;
-                let document_name = self
-                    .documents
-                    .iter()
-                    .find(|document| document.id == document_id)
-                    .map(|document| document.name.clone())
-                    .unwrap_or_else(|| "Missing PDF".into());
-                let thumb = self.thumbnails.get(&id).cloned();
-                let thumbnail = match thumb {
-                    Some(thumb) => img(ImageSource::Render(thumb))
-                        .w(px(64.0))
-                        .h(px(64.0))
-                        .object_fit(ObjectFit::Contain)
-                        .rounded_md()
-                        .into_any_element(),
-                    None => div()
-                        .w(px(64.0))
-                        .h(px(64.0))
-                        .rounded_md()
-                        .bg(theme.subtle_bg)
-                        .into_any_element(),
-                };
-
-                crop_rows.push(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .p_2()
-                        .rounded_md()
-                        .bg(theme.panel_bg)
-                        .border_1()
-                        .border_color(theme.border)
-                        .child(thumbnail)
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .flex_1()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .truncate()
-                                        .child(document_name),
-                                )
-                                .child(div().text_xs().text_color(theme.muted).child(format!(
-                                    "Page {} · {:.0}% x {:.0}%",
-                                    page + 1,
-                                    crop.rect.w * 100.0,
-                                    crop.rect.h * 100.0
-                                )))
-                                .child(
-                                    action_button("Show page", !self.busy, theme)
-                                        .id(("show-crop-page", id))
-                                        .when(!self.busy, |button| {
-                                            button.on_click(cx.listener(move |this, _, _, cx| {
-                                                this.reveal_crop_page(document_id, page, cx)
-                                            }))
-                                        }),
-                                ),
-                        )
-                        .child(
-                            action_button("Remove", !self.busy, theme)
-                                .id(("remove-crop", id))
-                                .when(!self.busy, |button| {
-                                    button.on_click(
-                                        cx.listener(move |this, _, _, cx| this.remove_crop(id, cx)),
-                                    )
-                                }),
-                        )
-                        .into_any_element(),
-                );
-            }
-            content = content.child(div().flex().flex_col().gap_2().children(crop_rows));
-        }
-
-        // Output folder
-        let output_text = self
-            .save_dir
-            .as_ref()
-            .map(|path| path.display().to_string())
-            .unwrap_or_else(|| "No output folder selected yet.".into());
-        content = content.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(section_label("OUTPUT FOLDER", theme))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted)
-                        .truncate()
-                        .child(output_text),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(
-                            action_button("Choose folder...", !self.busy, theme)
-                                .id("choose-output-dir")
-                                .when(!self.busy, |button| {
-                                    button.on_click(
-                                        cx.listener(|this, _, _, cx| this.pick_save_dir(cx)),
-                                    )
-                                }),
-                        )
-                        .child(
-                            action_button("Open folder", self.save_dir.is_some(), theme)
-                                .id("open-output-dir")
-                                .when(self.save_dir.is_some(), |button| {
-                                    button.on_click(cx.listener(|this, _, _, cx| {
-                                        if let Some(dir) = &this.save_dir {
-                                            let _ = std::fs::create_dir_all(dir);
-                                            cx.reveal_path(dir);
-                                        }
-                                    }))
-                                }),
-                        ),
-                ),
-        );
+        let content = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_4()
+            .text_color(theme.text)
+            .child(self.render_project_output_accordion(theme, cx))
+            .child(self.render_pdfs_accordion(theme, cx))
+            .child(self.render_buffer_selections_accordion(theme, cx));
 
         div()
             .h_full()
@@ -2154,7 +1931,902 @@ impl CropScanApp {
             )
     }
 
+    fn render_project_output_accordion(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let project_name = self
+            .project_dir
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .and_then(|name| name.to_str())
+            .unwrap_or("Unsaved project")
+            .to_string();
+        let project_hint = self
+            .project_dir
+            .as_ref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| "Save the project to keep its PDFs and selections.".into());
+        let dirty_label = if self.project_dir.is_none() {
+            if self.documents.is_empty() {
+                "No folder"
+            } else {
+                "Not saved"
+            }
+        } else if self.dirty {
+            "Unsaved changes"
+        } else {
+            "Saved"
+        };
+        let output_text = self
+            .save_dir
+            .as_ref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| "No output folder selected yet.".into());
+
+        let header = accordion_header(
+            "toggle-project-output",
+            "PROJECT & OUTPUT",
+            self.project_output_expanded,
+            theme,
+            None,
+            cx.listener(|this, _, _, cx| {
+                this.project_output_expanded = !this.project_output_expanded;
+                cx.notify();
+            }),
+        );
+
+        let mut section = div().flex().flex_col().gap_2().child(header);
+        if self.project_output_expanded {
+            section = section.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .p_3()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.panel_bg)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .min_w_0()
+                                            .truncate()
+                                            .child(project_name),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted)
+                                            .whitespace_nowrap()
+                                            .child(dirty_label),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted)
+                                    .truncate()
+                                    .child(project_hint),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_2()
+                                    .child(
+                                        action_button("Save", !self.busy, theme)
+                                            .id("save-project")
+                                            .when(!self.busy, |button| {
+                                                button.on_click(cx.listener(|this, _, _, cx| {
+                                                    this.save_project(cx)
+                                                }))
+                                            }),
+                                    )
+                                    .child(
+                                        action_button("Save as...", !self.busy, theme)
+                                            .id("save-project-as")
+                                            .when(!self.busy, |button| {
+                                                button.on_click(cx.listener(|this, _, _, cx| {
+                                                    this.pick_save_project_as(cx)
+                                                }))
+                                            }),
+                                    )
+                                    .child(
+                                        action_button("Open...", !self.busy, theme)
+                                            .id("open-project")
+                                            .when(!self.busy, |button| {
+                                                button.on_click(cx.listener(|this, _, _, cx| {
+                                                    this.pick_open_project(cx)
+                                                }))
+                                            }),
+                                    ),
+                            ),
+                    )
+                    .child(div().h(px(1.0)).w_full().bg(theme.border))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(section_label("OUTPUT FOLDER", theme))
+                                    .child(
+                                        action_button(
+                                            "Open folder",
+                                            self.save_dir.is_some(),
+                                            theme,
+                                        )
+                                        .id("open-output-dir")
+                                        .when(
+                                            self.save_dir.is_some(),
+                                            |button| {
+                                                button.on_click(cx.listener(|this, _, _, cx| {
+                                                    if let Some(dir) = &this.save_dir {
+                                                        let _ = std::fs::create_dir_all(dir);
+                                                        cx.reveal_path(dir);
+                                                    }
+                                                }))
+                                            },
+                                        ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted)
+                                    .truncate()
+                                    .child(output_text),
+                            )
+                            .child(
+                                action_button("Choose folder...", !self.busy, theme)
+                                    .id("choose-output-dir")
+                                    .when(!self.busy, |button| {
+                                        button.on_click(
+                                            cx.listener(|this, _, _, cx| this.pick_save_dir(cx)),
+                                        )
+                                    }),
+                            ),
+                    ),
+            );
+        }
+        section
+    }
+
+    fn render_pdfs_accordion(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let import = action_button("Import...", !self.busy, theme)
+            .id("import-pdf")
+            .when(!self.busy, |button| {
+                button.on_click(cx.listener(|this, _, _, cx| this.pick_pdfs(cx)))
+            })
+            .into_any_element();
+        let header = accordion_header(
+            "toggle-pdf-files",
+            "PDF FILES",
+            self.pdf_files_expanded,
+            theme,
+            Some(import),
+            cx.listener(|this, _, _, cx| {
+                this.pdf_files_expanded = !this.pdf_files_expanded;
+                cx.notify();
+            }),
+        );
+
+        let section = div().flex().flex_col().gap_2().child(header);
+        if !self.pdf_files_expanded {
+            return section;
+        }
+
+        let mut document_rows = Vec::new();
+        for (index, document) in self.documents.iter().enumerate() {
+            let document_id = document.id;
+            let selected = self.current_document_id == Some(document_id);
+            let color = buffer_color(index);
+            let page_count = document.page_sizes.len();
+            let name = document.name.clone();
+            let selection_count = self
+                .crops
+                .iter()
+                .filter(|crop| crop.document_id == document_id)
+                .count();
+
+            let row =
+                div()
+                    .id(("document-row", document_id))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(if selected {
+                        color.opacity(0.8)
+                    } else {
+                        theme.border
+                    })
+                    .bg(if selected {
+                        color.opacity(0.08)
+                    } else {
+                        theme.subtle_bg
+                    })
+                    .child(
+                        div()
+                            .id(("select-document", document_id))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .flex_1()
+                            .min_w_0()
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.select_document(document_id, cx)
+                            }))
+                            .child(div().w(px(9.0)).h(px(9.0)).rounded_full().bg(color))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .truncate()
+                                            .child(name),
+                                    )
+                                    .child(div().text_xs().text_color(theme.muted).child(format!(
+                                        "{} page{} · {} crop{}",
+                                        page_count,
+                                        if page_count == 1 { "" } else { "s" },
+                                        selection_count,
+                                        if selection_count == 1 { "" } else { "s" }
+                                    ))),
+                            ),
+                    )
+                    .child(
+                        action_button("Remove", !self.busy, theme)
+                            .id(("remove-document", document_id))
+                            .when(!self.busy, |button| {
+                                button.on_click(cx.listener(move |this, _, _, cx| {
+                                    this.remove_document(document_id, cx)
+                                }))
+                            }),
+                    )
+                    .into_any_element();
+            document_rows.push(row);
+        }
+
+        let body: AnyElement = if document_rows.is_empty() {
+            empty_panel("No PDFs imported yet.", theme).into_any_element()
+        } else {
+            div()
+                .id("pdf-files-scroll")
+                .flex()
+                .flex_col()
+                .gap_2()
+                .max_h(px(240.0))
+                .overflow_y_scroll()
+                .pr_1()
+                .children(document_rows)
+                .into_any_element()
+        };
+        section.child(body)
+    }
+
+    fn render_buffer_selections_accordion(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let add_buffer = action_button("Add buffer", !self.busy, theme)
+            .id("add-buffer")
+            .when(!self.busy, |button| {
+                button.on_click(cx.listener(|this, _, _, cx| this.add_buffer(cx)))
+            })
+            .into_any_element();
+        let header = accordion_header(
+            "toggle-buffer-selections",
+            "BUFFER SELECTIONS",
+            self.buffer_selections_expanded,
+            theme,
+            Some(add_buffer),
+            cx.listener(|this, _, _, cx| {
+                this.buffer_selections_expanded = !this.buffer_selections_expanded;
+                cx.notify();
+            }),
+        );
+
+        let mut section = div().flex().flex_col().gap_2().child(header);
+        if !self.buffer_selections_expanded {
+            return section;
+        }
+
+        let mut buffer_rows = Vec::new();
+        for (index, buffer) in self.buffers.iter().enumerate() {
+            let count = self.buffer_crop_count(index);
+            let selected = index == self.selected_buffer;
+            let opened = self.open_buffer == Some(index);
+            let color = buffer_color(index);
+            let row = div()
+                .id(("buffer-row", index))
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .rounded_md()
+                .border_1()
+                .border_color(if selected || opened {
+                    color.opacity(0.8)
+                } else {
+                    theme.border
+                })
+                .bg(if selected || opened {
+                    color.opacity(0.08)
+                } else {
+                    theme.subtle_bg
+                })
+                .child(
+                    div()
+                        .id(("select-buffer", index))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .flex_1()
+                        .min_w_0()
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| this.select_buffer(index, cx)))
+                        .child(div().w(px(9.0)).h(px(9.0)).rounded_full().bg(color))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .truncate()
+                                        .child(buffer.name.clone()),
+                                )
+                                .child(div().text_xs().text_color(theme.muted).child(format!(
+                                    "{} crop{}",
+                                    count,
+                                    if count == 1 { "" } else { "s" }
+                                ))),
+                        ),
+                )
+                .child(
+                    action_button(if opened { "Viewing" } else { "Open" }, true, theme)
+                        .id(("open-buffer", index))
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.open_buffer_page(index, cx)),
+                        ),
+                )
+                .into_any_element();
+            buffer_rows.push(row);
+        }
+
+        let buffer_list = div()
+            .id("buffer-sections-scroll")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .max_h(px(200.0))
+            .overflow_y_scroll()
+            .pr_1()
+            .children(buffer_rows);
+
+        let selection_count = self.buffer_crop_count(self.selected_buffer);
+        let mut crop_rows = Vec::new();
+        for crop in self
+            .crops
+            .iter()
+            .filter(|crop| crop.buffer == self.selected_buffer)
+        {
+            let id = crop.id;
+            let page = crop.page;
+            let document_id = crop.document_id;
+            let document_name = self
+                .documents
+                .iter()
+                .find(|document| document.id == document_id)
+                .map(|document| document.name.clone())
+                .unwrap_or_else(|| "Missing PDF".into());
+            let thumb = self.thumbnails.get(&id).cloned();
+            let thumbnail = match thumb {
+                Some(thumb) => img(ImageSource::Render(thumb))
+                    .w(px(64.0))
+                    .h(px(64.0))
+                    .object_fit(ObjectFit::Contain)
+                    .rounded_md()
+                    .into_any_element(),
+                None => div()
+                    .w(px(64.0))
+                    .h(px(64.0))
+                    .rounded_md()
+                    .bg(theme.subtle_bg)
+                    .into_any_element(),
+            };
+
+            crop_rows.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .p_2()
+                    .rounded_md()
+                    .bg(theme.subtle_bg)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(thumbnail)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .truncate()
+                                    .child(document_name),
+                            )
+                            .child(div().text_xs().text_color(theme.muted).child(format!(
+                                "Page {} · {:.0}% x {:.0}%",
+                                page + 1,
+                                crop.rect.w * 100.0,
+                                crop.rect.h * 100.0
+                            )))
+                            .child(
+                                action_button("Show page", !self.busy, theme)
+                                    .id(("show-crop-page", id))
+                                    .when(!self.busy, |button| {
+                                        button.on_click(cx.listener(move |this, _, _, cx| {
+                                            this.reveal_crop_page(document_id, page, cx)
+                                        }))
+                                    }),
+                            ),
+                    )
+                    .child(
+                        action_button("Remove", !self.busy, theme)
+                            .id(("remove-crop", id))
+                            .when(!self.busy, |button| {
+                                button.on_click(
+                                    cx.listener(move |this, _, _, cx| this.remove_crop(id, cx)),
+                                )
+                            }),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        let selections: AnyElement = if selection_count == 0 {
+            empty_panel(
+                "Drag a rectangle on the page to add a crop to this buffer.",
+                theme,
+            )
+            .into_any_element()
+        } else {
+            div()
+                .id("buffer-selections-scroll")
+                .flex()
+                .flex_col()
+                .gap_2()
+                .max_h(px(300.0))
+                .overflow_y_scroll()
+                .pr_1()
+                .children(crop_rows)
+                .into_any_element()
+        };
+
+        section = section.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .p_3()
+                .rounded_md()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.panel_bg)
+                .child(buffer_list)
+                .child(self.render_buffer_transform_controls(theme, cx))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(section_label("SELECTIONS IN BUFFER", theme))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted)
+                                .child(format!("{selection_count}")),
+                        ),
+                )
+                .child(selections),
+        );
+        section
+    }
+
+    fn render_buffer_transform_controls(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let Some(buffer) = self.buffers.get(self.selected_buffer) else {
+            return div();
+        };
+        let transform = buffer.transform;
+        let can_delete = self.buffers.len() > 1 && !self.busy;
+        let mut controls = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .rounded_md()
+            .bg(theme.subtle_bg)
+            .border_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.muted)
+                            .child("OUTPUT ORIENTATION"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted)
+                            .child(format!("{} deg", transform.rotation_degrees())),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        action_button("Rotate -90", !self.busy, theme)
+                            .id(("rotate-ccw", self.selected_buffer))
+                            .on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.rotate_selected_buffer(false, cx)
+                                }),
+                            ),
+                    )
+                    .child(
+                        action_button("Rotate +90", !self.busy, theme)
+                            .id(("rotate-cw", self.selected_buffer))
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.rotate_selected_buffer(true, cx)),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_xs().text_color(theme.muted).child("Tilt"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("{:+.1} deg", transform.tilt_degrees)),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        action_button("Reset", !self.busy, theme)
+                            .id(("transform-reset", self.selected_buffer))
+                            .on_click(cx.listener(|this, _, _, cx| this.reset_selected_buffer(cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        action_button("-5", !self.busy, theme)
+                            .id(("tilt-minus-5", self.selected_buffer))
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.tilt_selected_buffer(-5.0, cx)),
+                            ),
+                    )
+                    .child(
+                        action_button("-0.5", !self.busy, theme)
+                            .id(("tilt-minus", self.selected_buffer))
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.tilt_selected_buffer(-0.5, cx)),
+                            ),
+                    )
+                    .child(
+                        action_button("+0.5", !self.busy, theme)
+                            .id(("tilt-plus", self.selected_buffer))
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.tilt_selected_buffer(0.5, cx)),
+                            ),
+                    )
+                    .child(
+                        action_button("+5", !self.busy, theme)
+                            .id(("tilt-plus-5", self.selected_buffer))
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.tilt_selected_buffer(5.0, cx)),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted)
+                    .child("Rotation and tilt apply to every crop in this buffer."),
+            )
+            .child(
+                action_button("Delete this buffer", can_delete, theme)
+                    .id(("delete-buffer", self.selected_buffer))
+                    .when(can_delete, |button| {
+                        button
+                            .on_click(cx.listener(|this, _, _, cx| this.delete_selected_buffer(cx)))
+                    }),
+            );
+
+        if self.open_buffer == Some(self.selected_buffer) {
+            controls = controls.child(
+                action_button("Close buffer page", !self.busy, theme)
+                    .id(("close-buffer-page-controls", self.selected_buffer))
+                    .when(!self.busy, |button| {
+                        button.on_click(cx.listener(|this, _, _, cx| this.close_buffer_page(cx)))
+                    }),
+            );
+        }
+        controls
+    }
+
+    fn render_save_button(&self, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+        let can_save = !self.busy && !self.crops.is_empty() && self.save_dir.is_some();
+        let save_label = if self.busy {
+            "Saving...".to_string()
+        } else {
+            format!("Save images ({})", self.crops.len())
+        };
+        action_button(save_label, can_save, theme)
+            .id("save-all")
+            .bg(if can_save {
+                theme.accent
+            } else {
+                theme.disabled_bg
+            })
+            .border_color(if can_save { theme.accent } else { theme.border })
+            .text_color(if can_save { gpui::white() } else { theme.muted })
+            .when(can_save, |button| {
+                button.on_click(cx.listener(|this, _, _, cx| this.start_save(cx)))
+            })
+    }
+
+    fn render_buffer_page(&self, index: usize, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let Some(buffer) = self.buffers.get(index) else {
+            return div();
+        };
+        let buffer_name = buffer.name.clone();
+        let transform = buffer.transform;
+        let count = self.buffer_crop_count(index);
+
+        let mut cards = Vec::new();
+        for crop in self.crops.iter().filter(|crop| crop.buffer == index) {
+            let id = crop.id;
+            let page = crop.page;
+            let document_id = crop.document_id;
+            let document_name = self
+                .documents
+                .iter()
+                .find(|document| document.id == document_id)
+                .map(|document| document.name.clone())
+                .unwrap_or_else(|| "Missing PDF".into());
+            let thumb = self.thumbnails.get(&id).cloned();
+            let thumbnail: AnyElement = match thumb {
+                Some(thumb) => img(ImageSource::Render(thumb))
+                    .size_full()
+                    .object_fit(ObjectFit::Contain)
+                    .into_any_element(),
+                None => div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_xs()
+                    .text_color(theme.muted)
+                    .child("Rendering thumbnail...")
+                    .into_any_element(),
+            };
+
+            cards.push(
+                div()
+                    .id(("buffer-card", id))
+                    .w(px(220.0))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .p_2()
+                    .rounded_md()
+                    .bg(theme.panel_bg)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(170.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_md()
+                            .bg(theme.subtle_bg)
+                            .child(thumbnail),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .truncate()
+                                    .child(document_name),
+                            )
+                            .child(div().text_xs().text_color(theme.muted).child(format!(
+                                "Page {} · {:.0}% x {:.0}%",
+                                page + 1,
+                                crop.rect.w * 100.0,
+                                crop.rect.h * 100.0
+                            ))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                action_button("Show page", !self.busy, theme)
+                                    .id(("buffer-card-page", id))
+                                    .when(!self.busy, |button| {
+                                        button.on_click(cx.listener(move |this, _, _, cx| {
+                                            this.reveal_crop_page(document_id, page, cx)
+                                        }))
+                                    }),
+                            )
+                            .child(
+                                action_button("Remove", !self.busy, theme)
+                                    .id(("buffer-card-remove", id))
+                                    .when(!self.busy, |button| {
+                                        button.on_click(cx.listener(move |this, _, _, cx| {
+                                            this.remove_crop(id, cx)
+                                        }))
+                                    }),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        let content: AnyElement = if cards.is_empty() {
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .p_6()
+                .text_color(theme.muted)
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("No selections in this buffer yet"),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .child("Draw a rectangle on a PDF page to add one."),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_3()
+                .children(cards)
+                .into_any_element()
+        };
+
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(theme.page_bg)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px_4()
+                    .py_3()
+                    .bg(theme.panel_bg)
+                    .border_1()
+                    .border_color(theme.border)
+                    .text_color(theme.text)
+                    .child(
+                        action_button("← Back to page", true, theme)
+                            .id("close-buffer-page")
+                            .on_click(cx.listener(|this, _, _, cx| this.close_buffer_page(cx))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(9.0))
+                                    .h(px(9.0))
+                                    .rounded_full()
+                                    .bg(buffer_color(index)),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(buffer_name),
+                            ),
+                    )
+                    .child(div().text_xs().text_color(theme.muted).child(format!(
+                        "{} selection{} · {} deg",
+                        count,
+                        if count == 1 { "" } else { "s" },
+                        transform.rotation_degrees()
+                    )))
+                    .child(div().flex_1())
+                    .child(self.render_save_button(theme, cx)),
+            )
+            .child(
+                div().flex_1().min_h_0().p_4().child(
+                    div()
+                        .id(("buffer-page-scroll", index))
+                        .size_full()
+                        .overflow_y_scroll()
+                        .child(content),
+                ),
+            )
+    }
+
     fn render_main(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        if let Some(index) = self.open_buffer.filter(|index| *index < self.buffers.len()) {
+            return self.render_buffer_page(index, theme, cx);
+        }
         let has_documents = !self.documents.is_empty();
         let has_previous = has_documents && self.current_page > 0;
         let Some(page_count) = self.active_page_count() else {
@@ -2189,24 +2861,7 @@ impl CropScanApp {
             next.id("next-page")
         };
 
-        let can_save = !self.busy && !self.crops.is_empty() && self.save_dir.is_some();
-        let save_label = if self.busy {
-            "Saving...".to_string()
-        } else {
-            format!("Save images ({})", self.crops.len())
-        };
-        let save = action_button(save_label, can_save, theme)
-            .id("save-all")
-            .bg(if can_save {
-                theme.accent
-            } else {
-                theme.disabled_bg
-            })
-            .border_color(if can_save { theme.accent } else { theme.border })
-            .text_color(if can_save { gpui::white() } else { theme.muted })
-            .when(can_save, |button| {
-                button.on_click(cx.listener(|this, _, _, cx| this.start_save(cx)))
-            });
+        let save = self.render_save_button(theme, cx);
 
         div()
             .flex_1()
@@ -2241,7 +2896,7 @@ impl CropScanApp {
                         div()
                             .text_xs()
                             .text_color(theme.muted)
-                            .child("Drag a rectangle around a photo. Selections may not overlap."),
+                            .child("Drag a rectangle to crop, or drag a handle to resize."),
                     )
                     .child(save),
             )
@@ -2249,30 +2904,12 @@ impl CropScanApp {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .p_4()
                     .child(self.render_viewer(theme, cx)),
             )
     }
 
     fn render_main_without_pages(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let can_save = !self.busy && !self.crops.is_empty() && self.save_dir.is_some();
-        let save_label = if self.busy {
-            "Saving...".to_string()
-        } else {
-            format!("Save images ({})", self.crops.len())
-        };
-        let save = action_button(save_label, can_save, theme)
-            .id("save-all")
-            .bg(if can_save {
-                theme.accent
-            } else {
-                theme.disabled_bg
-            })
-            .border_color(if can_save { theme.accent } else { theme.border })
-            .text_color(if can_save { gpui::white() } else { theme.muted })
-            .when(can_save, |button| {
-                button.on_click(cx.listener(|this, _, _, cx| this.start_save(cx)))
-            });
+        let save = self.render_save_button(theme, cx);
 
         div()
             .flex_1()
@@ -2305,7 +2942,6 @@ impl CropScanApp {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .p_4()
                     .child(self.render_viewer(theme, cx)),
             )
     }
@@ -2412,11 +3048,29 @@ impl CropScanApp {
 
         let aspect = self.current_page_aspect().unwrap_or(1.0);
         let page_render = preview.render.clone();
+        let active_resize = self.active_resize;
+        let resize_invalid = active_resize
+            .map(|resize| {
+                resize
+                    .current
+                    .is_too_small(preview.bitmap.width(), preview.bitmap.height())
+                    || self.crops.iter().any(|crop| {
+                        crop.id != resize.crop_id
+                            && crop.document_id == document_id
+                            && crop.page == self.current_page
+                            && crop.rect.overlaps(&resize.current)
+                    })
+            })
+            .unwrap_or(false);
         let crops = self
             .crops
             .iter()
             .filter(|crop| crop.document_id == document_id && crop.page == self.current_page)
-            .map(|crop| (crop.rect, crop.buffer))
+            .map(|crop| {
+                let resizing = active_resize.filter(|resize| resize.crop_id == crop.id);
+                let rect = resizing.map(|resize| resize.current).unwrap_or(crop.rect);
+                (rect, crop.buffer, resizing.is_some() && resize_invalid)
+            })
             .collect::<Vec<_>>();
 
         let drag_rect = self
@@ -2448,11 +3102,16 @@ impl CropScanApp {
                     false,
                 );
 
-                for (rect, buffer_index) in &crops {
+                for (rect, buffer_index, invalid) in &crops {
                     let crop_bounds = norm_to_bounds(image_bounds, *rect);
-                    let color = buffer_color(*buffer_index);
+                    let color = if *invalid {
+                        color(0xef4444)
+                    } else {
+                        buffer_color(*buffer_index)
+                    };
                     window.paint_quad(fill(crop_bounds, color.opacity(0.12)));
                     window.paint_quad(outline(crop_bounds, color, BorderStyle::Solid));
+                    paint_crop_handles(window, crop_bounds, color);
                 }
 
                 if let Some(rect) = drag_rect {
@@ -2472,7 +3131,7 @@ impl CropScanApp {
         div()
             .size_full()
             .relative()
-            .cursor(CursorStyle::Crosshair)
+            .cursor(self.page_cursor())
             .child(canvas_element)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_page_mouse_down))
             .on_mouse_move(cx.listener(Self::on_page_mouse_move))
@@ -2547,6 +3206,112 @@ fn section_label(text: &'static str, theme: &Theme) -> Div {
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.muted)
         .child(text)
+}
+
+fn accordion_header(
+    id: &'static str,
+    title: &'static str,
+    expanded: bool,
+    theme: &Theme,
+    action: Option<AnyElement>,
+    toggle: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap_2()
+                .flex_1()
+                .min_w_0()
+                .cursor_pointer()
+                .on_click(toggle)
+                .child(
+                    div()
+                        .w(px(12.0))
+                        .text_xs()
+                        .text_color(theme.muted)
+                        .child(if expanded { "▾" } else { "▸" }),
+                )
+                .child(section_label(title, theme)),
+        )
+        .children(action)
+}
+
+fn empty_panel(message: &'static str, theme: &Theme) -> Div {
+    div()
+        .p_3()
+        .rounded_md()
+        .border_1()
+        .border_color(theme.border)
+        .text_xs()
+        .text_color(theme.muted)
+        .child(message)
+}
+
+fn crop_handle_center(bounds: Bounds<Pixels>, handle: CropHandle) -> Point<Pixels> {
+    match handle {
+        CropHandle::TopLeft => Point::new(bounds.left(), bounds.top()),
+        CropHandle::Top => bounds.top_center(),
+        CropHandle::TopRight => bounds.top_right(),
+        CropHandle::Right => bounds.right_center(),
+        CropHandle::BottomRight => bounds.bottom_right(),
+        CropHandle::Bottom => bounds.bottom_center(),
+        CropHandle::BottomLeft => bounds.bottom_left(),
+        CropHandle::Left => bounds.left_center(),
+    }
+}
+
+fn paint_crop_handles(window: &mut Window, bounds: Bounds<Pixels>, color: Hsla) {
+    let size = px(8.0);
+    let half = px(4.0);
+    for handle in CropHandle::ALL {
+        let center = crop_handle_center(bounds, handle);
+        let handle_bounds = Bounds::new(
+            Point::new(center.x - half, center.y - half),
+            gpui::size(size, size),
+        );
+        window.paint_quad(fill(handle_bounds, gpui::white()));
+        window.paint_quad(outline(handle_bounds, color, BorderStyle::Solid));
+    }
+}
+
+fn resized_rect(
+    original: NormRect,
+    handle: CropHandle,
+    delta: NormPoint,
+    min_width: f32,
+    min_height: f32,
+) -> NormRect {
+    let mut x0 = original.x;
+    let mut y0 = original.y;
+    let mut x1 = original.x + original.w;
+    let mut y1 = original.y + original.h;
+
+    if handle.moves_left() {
+        x0 = (x0 + delta.x).clamp(0.0, (x1 - min_width).max(0.0));
+    }
+    if handle.moves_right() {
+        x1 = (x1 + delta.x).clamp((x0 + min_width).min(1.0), 1.0);
+    }
+    if handle.moves_top() {
+        y0 = (y0 + delta.y).clamp(0.0, (y1 - min_height).max(0.0));
+    }
+    if handle.moves_bottom() {
+        y1 = (y1 + delta.y).clamp((y0 + min_height).min(1.0), 1.0);
+    }
+
+    NormRect {
+        x: x0,
+        y: y0,
+        w: (x1 - x0).max(0.0),
+        h: (y1 - y0).max(0.0),
+    }
 }
 
 fn action_button(label: impl Into<SharedString>, enabled: bool, theme: &Theme) -> Div {
@@ -2677,8 +3442,9 @@ fn buffer_color(index: usize) -> Hsla {
 }
 
 fn fit_bounds(bounds: Bounds<Pixels>, aspect: f32) -> Bounds<Pixels> {
-    let available_width = bounds.size.width.as_f32().max(1.0);
-    let available_height = bounds.size.height.as_f32().max(1.0);
+    const VIEWER_PADDING: f32 = 16.0;
+    let available_width = (bounds.size.width.as_f32() - VIEWER_PADDING * 2.0).max(1.0);
+    let available_height = (bounds.size.height.as_f32() - VIEWER_PADDING * 2.0).max(1.0);
     let available_aspect = available_width / available_height;
 
     let (width, height) = if available_aspect > aspect {
@@ -2842,4 +3608,62 @@ fn unique_path(path: PathBuf) -> PathBuf {
     }
 
     path
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resizing_top_left_moves_only_its_edges() {
+        let rect = resized_rect(
+            NormRect {
+                x: 0.2,
+                y: 0.2,
+                w: 0.4,
+                h: 0.4,
+            },
+            CropHandle::TopLeft,
+            NormPoint { x: -0.1, y: -0.1 },
+            0.01,
+            0.01,
+        );
+        assert!((rect.x - 0.1).abs() < 1e-6);
+        assert!((rect.y - 0.1).abs() < 1e-6);
+        assert!((rect.w - 0.5).abs() < 1e-6);
+        assert!((rect.h - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn resizing_is_clamped_to_the_page_and_minimum_size() {
+        let rect = resized_rect(
+            NormRect {
+                x: 0.1,
+                y: 0.1,
+                w: 0.2,
+                h: 0.2,
+            },
+            CropHandle::BottomRight,
+            NormPoint { x: 5.0, y: 5.0 },
+            0.01,
+            0.01,
+        );
+        assert!((rect.x + rect.w - 1.0).abs() < 1e-6);
+        assert!((rect.y + rect.h - 1.0).abs() < 1e-6);
+
+        let collapsed = resized_rect(
+            NormRect {
+                x: 0.1,
+                y: 0.1,
+                w: 0.2,
+                h: 0.2,
+            },
+            CropHandle::BottomRight,
+            NormPoint { x: -5.0, y: -5.0 },
+            0.01,
+            0.01,
+        );
+        assert!((collapsed.w - 0.01).abs() < 1e-6);
+        assert!((collapsed.h - 0.01).abs() < 1e-6);
+    }
 }
