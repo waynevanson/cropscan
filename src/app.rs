@@ -2834,11 +2834,6 @@ impl CropScanApp {
                 .flex()
                 .flex_col()
                 .gap_3()
-                .p_3()
-                .rounded_md()
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.panel_bg)
                 .child(buffer_list)
                 .child(
                     action_button(
@@ -2906,11 +2901,13 @@ impl CropScanApp {
                 let id = crop.id;
                 let thumbnail: AnyElement = match self.thumbnails.get(&id).cloned() {
                     Some(thumb) => img(ImageSource::Render(thumb))
-                        .size_full()
+                        .w(px(204.0))
+                        .h(px(164.0))
                         .object_fit(ObjectFit::Contain)
                         .into_any_element(),
                     None => div()
-                        .size_full()
+                        .w(px(204.0))
+                        .h(px(164.0))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -2924,7 +2921,10 @@ impl CropScanApp {
                     .id(("buffer-tile", id))
                     .w(px(220.0))
                     .h(px(180.0))
-                    .p_2()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .overflow_hidden()
                     .rounded_md()
                     .bg(theme.subtle_bg)
                     .border_1()
