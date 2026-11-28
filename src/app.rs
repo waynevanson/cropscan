@@ -2768,90 +2768,46 @@ impl CropScanApp {
             .children(buffer_rows);
 
         let selection_count = self.buffer_crop_count(self.selected_buffer);
-        let mut crop_rows = Vec::new();
-        for crop in self
+        let selection_tiles = self
             .crops
             .iter()
             .filter(|crop| crop.buffer == self.selected_buffer)
-        {
-            let id = crop.id;
-            let page = crop.page;
-            let document_id = crop.document_id;
-            let document_name = self
-                .documents
-                .iter()
-                .find(|document| document.id == document_id)
-                .map(|document| document.name.clone())
-                .unwrap_or_else(|| "Missing PDF".into());
-            let thumb = self.thumbnails.get(&id).cloned();
-            let thumbnail = match thumb {
-                Some(thumb) => img(ImageSource::Render(thumb))
-                    .w(px(64.0))
-                    .h(px(64.0))
-                    .object_fit(ObjectFit::Contain)
-                    .rounded_md()
-                    .into_any_element(),
-                None => div()
-                    .w(px(64.0))
-                    .h(px(64.0))
-                    .rounded_md()
-                    .bg(theme.subtle_bg)
-                    .into_any_element(),
-            };
+            .map(|crop| {
+                let id = crop.id;
+                let thumbnail: AnyElement = match self.thumbnails.get(&id).cloned() {
+                    Some(thumb) => img(ImageSource::Render(thumb))
+                        .w(px(76.0))
+                        .h(px(76.0))
+                        .object_fit(ObjectFit::Contain)
+                        .rounded_md()
+                        .into_any_element(),
+                    None => div()
+                        .w(px(76.0))
+                        .h(px(76.0))
+                        .rounded_md()
+                        .bg(theme.subtle_bg)
+                        .into_any_element(),
+                };
 
-            crop_rows.push(
                 div()
+                    .id(("sidebar-selection", id))
+                    .w(px(88.0))
+                    .h(px(88.0))
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .p_2()
+                    .justify_center()
+                    .overflow_hidden()
                     .rounded_md()
                     .bg(theme.subtle_bg)
                     .border_1()
                     .border_color(theme.border)
+                    .cursor_pointer()
+                    .hover(move |style| style.border_color(theme.accent))
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_selection_page(id, cx)))
                     .child(thumbnail)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .truncate()
-                                    .child(document_name),
-                            )
-                            .child(div().text_xs().text_color(theme.muted).child(format!(
-                                "Page {} · {:.0}% x {:.0}%",
-                                page + 1,
-                                crop.rect.w * 100.0,
-                                crop.rect.h * 100.0
-                            )))
-                            .child(
-                                action_button("Show page", !self.busy, theme)
-                                    .id(("show-crop-page", id))
-                                    .when(!self.busy, |button| {
-                                        button.on_click(cx.listener(move |this, _, _, cx| {
-                                            this.reveal_crop_page(document_id, page, cx)
-                                        }))
-                                    }),
-                            ),
-                    )
-                    .child(
-                        action_button("Remove", !self.busy, theme)
-                            .id(("remove-crop", id))
-                            .when(!self.busy, |button| {
-                                button.on_click(
-                                    cx.listener(move |this, _, _, cx| this.remove_crop(id, cx)),
-                                )
-                            }),
-                    )
-                    .into_any_element(),
-            );
-        }
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
 
         let selections: AnyElement = if selection_count == 0 {
             empty_panel(
@@ -2863,12 +2819,13 @@ impl CropScanApp {
             div()
                 .id("buffer-selections-scroll")
                 .flex()
-                .flex_col()
+                .flex_wrap()
                 .gap_2()
+                .w_full()
                 .max_h(px(300.0))
                 .overflow_y_scroll()
                 .pr_1()
-                .children(crop_rows)
+                .children(selection_tiles)
                 .into_any_element()
         };
 

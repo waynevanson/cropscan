@@ -96,7 +96,8 @@ document id, so importing several files with the same name is safe.
    near another edge to snap to it.
 3. Add or select a buffer in the **Buffer selections** accordion.
 4. Press **Open** on a buffer to see its image grid, then click any selection to
-   open the full-page detail view and set its rotation and tilt.
+   open the full-page detail view and set its rotation and tilt. Selection
+   thumbnails in the sidebar open the same view.
 5. Choose an output directory (defaults to `~/Pictures/CropScan`), then press
    **Save images**.
 
