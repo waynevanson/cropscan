@@ -3427,13 +3427,6 @@ impl CropScanApp {
                             .bg(theme.subtle_bg)
                             .child(thumbnail),
                     )
-                    .child(div().text_xs().text_color(theme.muted).child(
-                        if self.detail_loading == Some(id) {
-                            "Rendering the selection at 300 DPI...".to_string()
-                        } else {
-                            "Rendered at 300 DPI, matching the exported image.".to_string()
-                        },
-                    ))
                     .child(
                         div()
                             .flex()
