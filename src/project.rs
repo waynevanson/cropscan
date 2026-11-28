@@ -104,7 +104,6 @@ pub struct LoadedProject {
     pub next_selection_id: u64,
     pub next_document_id: u64,
     pub selected_document_id: Option<u64>,
-    pub selected_buffer: usize,
     pub current_page: usize,
     pub output_dir: Option<PathBuf>,
 }
@@ -261,7 +260,6 @@ pub fn load(dir: &Path) -> Result<LoadedProject> {
         next_selection_id,
         next_document_id,
         selected_document_id,
-        selected_buffer: file.selected_buffer.min(buffer_count - 1),
         current_page: file.current_page,
         output_dir: file.output_dir,
     })

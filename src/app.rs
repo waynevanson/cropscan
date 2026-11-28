@@ -19,7 +19,7 @@ use image::RgbaImage;
 use smallvec::smallvec;
 
 use crate::model::{
-    BufferSection, Crop, NormPoint, NormRect, Transform, ZOOM_STEP, apply_transform,
+    BufferSection, Crop, MAX_ZOOM, MIN_ZOOM, NormPoint, NormRect, Transform, apply_transform,
     crop_normalized, downscale_to_fit,
 };
 use crate::pdf::{self, PageBitmap};
@@ -253,7 +253,6 @@ pub struct CropScanApp {
     page_preview: Option<PagePreview>,
 
     buffers: Vec<BufferSection>,
-    selected_buffer: usize,
     crops: Vec<Crop>,
     thumbnails: HashMap<u64, Arc<RenderImage>>,
     next_crop_id: u64,
@@ -266,6 +265,8 @@ pub struct CropScanApp {
     canvas_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     tilt_slider_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     tilt_drag_crop: Option<u64>,
+    zoom_slider_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    zoom_drag_crop: Option<u64>,
     open_selection: Option<u64>,
     open_buffer: Option<usize>,
     view_history: Vec<ViewState>,
@@ -326,7 +327,6 @@ impl CropScanApp {
             page_error: None,
             page_preview: None,
             buffers: vec![BufferSection::new(0)],
-            selected_buffer: 0,
             crops: Vec::new(),
             thumbnails: HashMap::new(),
             next_crop_id: 1,
@@ -338,6 +338,8 @@ impl CropScanApp {
             canvas_bounds: Rc::new(RefCell::new(None)),
             tilt_slider_bounds: Rc::new(RefCell::new(None)),
             tilt_drag_crop: None,
+            zoom_slider_bounds: Rc::new(RefCell::new(None)),
+            zoom_drag_crop: None,
             open_selection: None,
             open_buffer: None,
             view_history: Vec::new(),
@@ -616,8 +618,13 @@ impl CropScanApp {
             .collect();
         self.current_document_id = selected_document_id;
         self.next_document_id = loaded.next_document_id;
-        self.buffers = loaded.buffers;
-        self.selected_buffer = loaded.selected_buffer.min(self.buffers.len() - 1);
+        let mut buffer = loaded
+            .buffers
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| BufferSection::new(0));
+        buffer.name = "Buffer".into();
+        self.buffers = vec![buffer];
         self.next_crop_id = loaded.next_selection_id;
         self.crops = loaded
             .selections
@@ -627,7 +634,7 @@ impl CropScanApp {
                 document_id: selection.document_id,
                 page: selection.page,
                 rect: selection.rect,
-                buffer: selection.buffer,
+                buffer: 0,
                 transform: selection.transform.unwrap_or_default(),
                 thumb_source: None,
             })
@@ -651,6 +658,8 @@ impl CropScanApp {
         self.hover_crop = None;
         self.tilt_drag_crop = None;
         self.tilt_slider_bounds.borrow_mut().take();
+        self.zoom_drag_crop = None;
+        self.zoom_slider_bounds.borrow_mut().take();
         self.open_selection = None;
         self.open_buffer = None;
         self.view_history.clear();
@@ -708,7 +717,7 @@ impl CropScanApp {
             next_selection_id: self.next_crop_id,
             next_document_id: self.next_document_id,
             selected_document_id: self.current_document_id,
-            selected_buffer: self.selected_buffer,
+            selected_buffer: 0,
             current_page: self.current_page,
             output_dir: self.save_dir.clone(),
         }
@@ -1328,47 +1337,6 @@ impl CropScanApp {
     // Buffers
     // ---------------------------------------------------------------------
 
-    fn add_buffer(&mut self, cx: &mut Context<Self>) {
-        let index = self.buffers.len();
-        self.buffers.push(BufferSection::new(index));
-        self.selected_buffer = index;
-        if self.open_buffer.is_some() {
-            self.open_buffer = Some(index);
-        }
-        self.status = format!("Added Buffer {}.", index + 1);
-        self.mark_dirty(cx);
-    }
-
-    fn delete_selected_buffer(&mut self, cx: &mut Context<Self>) {
-        if self.buffers.len() <= 1 {
-            self.status = "At least one buffer section is required.".into();
-            cx.notify();
-            return;
-        }
-
-        let removed = self.selected_buffer;
-        self.buffers.remove(removed);
-        for crop in &mut self.crops {
-            if crop.buffer == removed {
-                crop.buffer = removed.min(self.buffers.len() - 1);
-            } else if crop.buffer > removed {
-                crop.buffer -= 1;
-            }
-        }
-        self.selected_buffer = removed.min(self.buffers.len() - 1);
-        self.open_buffer = match self.open_buffer {
-            Some(open) if open == removed => None,
-            Some(open) if open > removed => Some(open - 1),
-            other => other,
-        };
-        if self.open_buffer.is_none() {
-            self.open_selection = None;
-        }
-        self.rebuild_all_thumbnails();
-        self.status = "Removed buffer; its crops were moved to the neighbouring buffer.".into();
-        self.mark_dirty(cx);
-    }
-
     fn current_view_state(&self) -> ViewState {
         ViewState {
             buffer: self.open_buffer,
@@ -1389,14 +1357,6 @@ impl CropScanApp {
         {
             self.open_buffer = None;
             self.open_selection = None;
-        }
-        if let Some(buffer) = self.open_selection.and_then(|id| {
-            self.crops
-                .iter()
-                .find(|crop| crop.id == id)
-                .map(|crop| crop.buffer)
-        }) {
-            self.selected_buffer = buffer;
         }
     }
 
@@ -1436,18 +1396,10 @@ impl CropScanApp {
         });
         self.open_buffer = view.buffer;
         self.open_selection = view.selection;
-        if let Some(index) = view.buffer {
-            self.selected_buffer = index;
-        } else if let Some(buffer) = view.selection.and_then(|id| {
-            self.crops
-                .iter()
-                .find(|crop| crop.id == id)
-                .map(|crop| crop.buffer)
-        }) {
-            self.selected_buffer = buffer;
-        }
         self.tilt_drag_crop = None;
         self.tilt_slider_bounds.borrow_mut().take();
+        self.zoom_drag_crop = None;
+        self.zoom_slider_bounds.borrow_mut().take();
         cx.notify();
     }
 
@@ -1455,8 +1407,13 @@ impl CropScanApp {
         if index >= self.buffers.len() {
             return;
         }
-        self.push_current_view();
-        self.selected_buffer = index;
+        let target = ViewState {
+            buffer: Some(index),
+            selection: None,
+        };
+        if self.current_view_state() != target {
+            self.push_current_view();
+        }
         self.open_buffer = Some(index);
         self.open_selection = None;
         self.pending_drag = None;
@@ -1477,20 +1434,22 @@ impl CropScanApp {
     }
 
     fn open_selection_page(&mut self, id: u64, cx: &mut Context<Self>) {
-        let Some(buffer) = self
-            .crops
-            .iter()
-            .find(|crop| crop.id == id)
-            .map(|crop| crop.buffer)
-        else {
+        if !self.crops.iter().any(|crop| crop.id == id) {
             return;
+        }
+        let target = ViewState {
+            buffer: Some(0),
+            selection: Some(id),
         };
-        self.push_current_view();
-        self.selected_buffer = buffer;
-        self.open_buffer = Some(buffer);
+        if self.current_view_state() != target {
+            self.push_current_view();
+        }
+        self.open_buffer = Some(0);
         self.open_selection = Some(id);
         self.tilt_drag_crop = None;
         self.tilt_slider_bounds.borrow_mut().take();
+        self.zoom_drag_crop = None;
+        self.zoom_slider_bounds.borrow_mut().take();
         self.status = "Adjust the transformations for this selection.".into();
         cx.notify();
     }
@@ -1504,31 +1463,6 @@ impl CropScanApp {
             .iter()
             .filter(|crop| crop.buffer == index)
             .count()
-    }
-
-    fn select_buffer(&mut self, index: usize, cx: &mut Context<Self>) {
-        if index >= self.buffers.len() {
-            return;
-        }
-        let target = ViewState {
-            buffer: if self.open_buffer.is_some() {
-                Some(index)
-            } else {
-                None
-            },
-            selection: None,
-        };
-        if self.current_view_state() != target
-            && (self.open_selection.is_some() || self.open_buffer.is_some())
-        {
-            self.push_current_view();
-        }
-        self.selected_buffer = index;
-        self.open_selection = None;
-        if self.open_buffer.is_some() {
-            self.open_buffer = Some(index);
-        }
-        self.mark_dirty(cx);
     }
 
     fn rotate_crop(&mut self, id: u64, clockwise: bool, cx: &mut Context<Self>) {
@@ -1545,15 +1479,59 @@ impl CropScanApp {
         self.mark_dirty(cx);
     }
 
-    fn zoom_crop(&mut self, id: u64, delta: f32, cx: &mut Context<Self>) {
+    fn begin_zoom_drag(&mut self, id: u64, position: Point<Pixels>, cx: &mut Context<Self>) {
+        self.zoom_drag_crop = Some(id);
+        self.update_zoom_from_position(id, position, cx);
+        cx.notify();
+    }
+
+    fn update_zoom_from_position(
+        &mut self,
+        id: u64,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(bounds) = *self.zoom_slider_bounds.borrow() else {
+            return;
+        };
+        let width = bounds.size.width.as_f32().max(1.0);
+        let fraction = ((position.x - bounds.left()).as_f32() / width).clamp(0.0, 1.0);
+        let zoom = MIN_ZOOM * (MAX_ZOOM / MIN_ZOOM).powf(fraction);
+        let zoom = (zoom * 20.0).round() / 20.0;
         let Some(crop) = self.crops.iter_mut().find(|crop| crop.id == id) else {
             return;
         };
-        crop.transform.zoom_by(delta);
-        let zoom = crop.transform.zoom;
+        if (crop.transform.zoom - zoom).abs() < 0.001 {
+            return;
+        }
+        crop.transform.zoom = zoom;
         self.rebuild_crop_thumbnail(id);
+        cx.notify();
+    }
+
+    fn finish_zoom_drag(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.zoom_drag_crop.take() else {
+            return;
+        };
+        let zoom = self
+            .crops
+            .iter()
+            .find(|crop| crop.id == id)
+            .map(|crop| crop.transform.zoom)
+            .unwrap_or(1.0);
         self.status = format!("Selection zoom set to {:.0}%.", zoom * 100.0);
         self.mark_dirty(cx);
+    }
+
+    fn on_zoom_drag_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(id) = self.zoom_drag_crop {
+            self.update_zoom_from_position(id, event.position, cx);
+        }
     }
 
     fn begin_tilt_drag(&mut self, id: u64, position: Point<Pixels>, cx: &mut Context<Self>) {
@@ -1648,23 +1626,6 @@ impl CropScanApp {
                 crop.thumb_source
                     .as_ref()
                     .map(|base| (crop.id, crop.transform, base.clone()))
-            })
-            .collect::<Vec<_>>();
-
-        for (id, transform, base) in items {
-            let transformed = apply_transform((*base).clone(), transform);
-            self.thumbnails.insert(id, render_image(transformed));
-        }
-    }
-
-    fn rebuild_all_thumbnails(&mut self) {
-        self.thumbnails.clear();
-        let items = self
-            .crops
-            .iter()
-            .filter_map(|crop| {
-                let base = crop.thumb_source.as_ref()?;
-                Some((crop.id, crop.transform, base.clone()))
             })
             .collect::<Vec<_>>();
 
@@ -1978,12 +1939,10 @@ impl CropScanApp {
 
         let id = self.next_crop_id;
         self.next_crop_id += 1;
-        let buffer = self
-            .selected_buffer
-            .min(self.buffers.len().saturating_sub(1));
+        let buffer = 0;
         let buffer_name = self
             .buffers
-            .get(buffer)
+            .first()
             .map(|buffer| buffer.name.clone())
             .unwrap_or_else(|| "Buffer".into());
 
@@ -2895,10 +2854,10 @@ impl CropScanApp {
     }
 
     fn render_buffer_selections_accordion(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let add_buffer = action_button("Add buffer", !self.busy, theme)
-            .id("add-buffer")
+        let open = action_button("Open", !self.busy, theme)
+            .id("open-buffer")
             .when(!self.busy, |button| {
-                button.on_click(cx.listener(|this, _, _, cx| this.add_buffer(cx)))
+                button.on_click(cx.listener(|this, _, _, cx| this.open_buffer_page(0, cx)))
             })
             .into_any_element();
         let header = accordion_header(
@@ -2906,7 +2865,7 @@ impl CropScanApp {
             "BUFFER SELECTIONS",
             self.buffer_selections_expanded,
             theme,
-            Some(add_buffer),
+            Some(open),
             cx.listener(|this, _, _, cx| {
                 this.buffer_selections_expanded = !this.buffer_selections_expanded;
                 cx.notify();
@@ -2918,81 +2877,10 @@ impl CropScanApp {
             return section;
         }
 
-        let mut buffer_rows = Vec::new();
-        for (index, buffer) in self.buffers.iter().enumerate() {
-            let count = self.buffer_crop_count(index);
-            let selected = index == self.selected_buffer;
-            let opened = self.open_buffer == Some(index);
-            let color = buffer_color(index);
-            let row = div()
-                .id(("buffer-row", index))
-                .flex()
-                .items_center()
-                .gap_2()
-                .px_3()
-                .py_2()
-                .rounded_md()
-                .border_1()
-                .border_color(if selected || opened {
-                    color.opacity(0.8)
-                } else {
-                    theme.border
-                })
-                .bg(if selected || opened {
-                    color.opacity(0.08)
-                } else {
-                    theme.subtle_bg
-                })
-                .child(
-                    div()
-                        .id(("select-buffer", index))
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .flex_1()
-                        .min_w_0()
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| this.select_buffer(index, cx)))
-                        .child(div().w(px(9.0)).h(px(9.0)).rounded_full().bg(color))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .flex_1()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .truncate()
-                                        .child(buffer.name.clone()),
-                                )
-                                .child(div().text_xs().text_color(theme.muted).child(format!(
-                                    "{} crop{}",
-                                    count,
-                                    if count == 1 { "" } else { "s" }
-                                ))),
-                        ),
-                )
-                .child(
-                    action_button(if opened { "Viewing" } else { "Open" }, true, theme)
-                        .id(("open-buffer", index))
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.open_buffer_page(index, cx)),
-                        ),
-                )
-                .into_any_element();
-            buffer_rows.push(row);
-        }
-
-        let buffer_list = div().flex().flex_col().gap_2().children(buffer_rows);
-
-        let selection_count = self.buffer_crop_count(self.selected_buffer);
+        let selection_count = self.crops.len();
         let selection_tiles = self
             .crops
             .iter()
-            .filter(|crop| crop.buffer == self.selected_buffer)
             .map(|crop| {
                 let id = crop.id;
                 let thumbnail: AnyElement = match self.thumbnails.get(&id).cloned() {
@@ -3055,19 +2943,6 @@ impl CropScanApp {
                 .max_h(px(self.accordion_height(AccordionKind::BufferSelections)))
                 .overflow_y_scroll()
                 .pr_1()
-                .child(buffer_list)
-                .child(
-                    action_button(
-                        "Delete this buffer",
-                        self.buffers.len() > 1 && !self.busy,
-                        theme,
-                    )
-                    .id("delete-selected-buffer")
-                    .when(self.buffers.len() > 1 && !self.busy, |button| {
-                        button
-                            .on_click(cx.listener(|this, _, _, cx| this.delete_selected_buffer(cx)))
-                    }),
-                )
                 .child(
                     div()
                         .flex()
@@ -3280,42 +3155,10 @@ impl CropScanApp {
                 .into_any_element(),
         };
 
-        let slider_bounds = self.tilt_slider_bounds.clone();
-        let tilt = transform.tilt_degrees;
-        let slider_theme = *theme;
-        let slider = canvas(
-            move |bounds, _, _| {
-                *slider_bounds.borrow_mut() = Some(bounds);
-            },
-            move |bounds, _, window, _| {
-                let center_y = bounds.center().y.as_f32();
-                let track_height = 4.0;
-                let track = Bounds::new(
-                    Point::new(bounds.left(), px(center_y - track_height / 2.0)),
-                    gpui::size(bounds.size.width, px(track_height)),
-                );
-                window.paint_quad(fill(track, slider_theme.border));
-
-                let fraction = ((tilt + 45.0) / 90.0).clamp(0.0, 1.0);
-                let filled = Bounds::new(
-                    track.origin,
-                    gpui::size(px(track.size.width.as_f32() * fraction), track.size.height),
-                );
-                window.paint_quad(fill(filled, slider_theme.accent));
-
-                let knob_size = 14.0;
-                let knob_center_x = track.left().as_f32() + track.size.width.as_f32() * fraction;
-                let knob = Bounds::new(
-                    Point::new(
-                        px(knob_center_x - knob_size / 2.0),
-                        px(center_y - knob_size / 2.0),
-                    ),
-                    gpui::size(px(knob_size), px(knob_size)),
-                );
-                window.paint_quad(fill(knob, slider_theme.accent));
-            },
-        )
-        .size_full();
+        let zoom_fraction = ((transform.zoom - MIN_ZOOM) / (MAX_ZOOM - MIN_ZOOM)).clamp(0.0, 1.0);
+        let tilt_fraction = ((transform.tilt_degrees + 45.0) / 90.0).clamp(0.0, 1.0);
+        let zoom_slider = slider_track(self.zoom_slider_bounds.clone(), zoom_fraction, *theme);
+        let tilt_slider = slider_track(self.tilt_slider_bounds.clone(), tilt_fraction, *theme);
 
         div()
             .flex_1()
@@ -3410,26 +3253,21 @@ impl CropScanApp {
                             .border_1()
                             .border_color(theme.border)
                             .bg(theme.panel_bg)
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(section_label("TRANSFORMATIONS", theme))
-                                    .child(div().text_xs().text_color(theme.muted).child(format!(
-                                        "{} deg / {:+.1} deg / {:.0}%",
-                                        transform.rotation_degrees(),
-                                        transform.tilt_degrees,
-                                        transform.zoom * 100.0
-                                    ))),
-                            )
+                            .child(section_label("TRANSFORMATIONS", theme))
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
                                     .gap_2()
                                     .child(
-                                        action_button("Rotate -90", !self.busy, theme)
+                                        div()
+                                            .w(px(72.0))
+                                            .text_xs()
+                                            .text_color(theme.muted)
+                                            .child("Rotation"),
+                                    )
+                                    .child(
+                                        action_button("-90", !self.busy, theme)
                                             .id(("selection-rotate-ccw", id))
                                             .when(!self.busy, |button| {
                                                 button.on_click(cx.listener(
@@ -3440,7 +3278,7 @@ impl CropScanApp {
                                             }),
                                     )
                                     .child(
-                                        action_button("Rotate +90", !self.busy, theme)
+                                        action_button("+90", !self.busy, theme)
                                             .id(("selection-rotate-cw", id))
                                             .when(!self.busy, |button| {
                                                 button.on_click(cx.listener(
@@ -3450,6 +3288,7 @@ impl CropScanApp {
                                                 ))
                                             }),
                                     )
+                                    .child(div().flex_1())
                                     .child(
                                         action_button("Reset", !self.busy, theme)
                                             .id(("selection-reset", id))
@@ -3466,36 +3305,48 @@ impl CropScanApp {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap_2()
-                                    .child(div().text_xs().text_color(theme.muted).child("Zoom"))
+                                    .gap_3()
                                     .child(
                                         div()
+                                            .w(px(72.0))
+                                            .text_xs()
+                                            .text_color(theme.muted)
+                                            .child("Zoom"),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(64.0))
                                             .text_xs()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(format!("{:.0}%", transform.zoom * 100.0)),
                                     )
-                                    .child(div().flex_1())
                                     .child(
-                                        action_button("Zoom -", !self.busy, theme)
-                                            .id(("selection-zoom-out", id))
-                                            .when(!self.busy, |button| {
-                                                button.on_click(cx.listener(
-                                                    move |this, _, _, cx| {
-                                                        this.zoom_crop(id, -ZOOM_STEP, cx)
+                                        div()
+                                            .id(("zoom-slider", id))
+                                            .flex_1()
+                                            .h(px(28.0))
+                                            .cursor_pointer()
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(
+                                                    move |this, event: &MouseDownEvent, _, cx| {
+                                                        this.begin_zoom_drag(id, event.position, cx)
                                                     },
-                                                ))
-                                            }),
-                                    )
-                                    .child(
-                                        action_button("Zoom +", !self.busy, theme)
-                                            .id(("selection-zoom-in", id))
-                                            .when(!self.busy, |button| {
-                                                button.on_click(cx.listener(
-                                                    move |this, _, _, cx| {
-                                                        this.zoom_crop(id, ZOOM_STEP, cx)
-                                                    },
-                                                ))
-                                            }),
+                                                ),
+                                            )
+                                            .on_mouse_up(
+                                                MouseButton::Left,
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.finish_zoom_drag(cx)
+                                                }),
+                                            )
+                                            .on_mouse_up_out(
+                                                MouseButton::Left,
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.finish_zoom_drag(cx)
+                                                }),
+                                            )
+                                            .child(zoom_slider),
                                     ),
                             )
                             .child(
@@ -3503,21 +3354,20 @@ impl CropScanApp {
                                     .flex()
                                     .items_center()
                                     .gap_3()
-                                    .child(div().text_xs().text_color(theme.muted).child("Tilt"))
                                     .child(
                                         div()
+                                            .w(px(72.0))
+                                            .text_xs()
+                                            .text_color(theme.muted)
+                                            .child("Tilt"),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(64.0))
                                             .text_xs()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(format!("{:+.1} deg", transform.tilt_degrees)),
                                     )
-                                    .child(div().flex_1()),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(div().text_xs().text_color(theme.muted).child("-45"))
                                     .child(
                                         div()
                                             .id(("tilt-slider", id))
@@ -3544,9 +3394,8 @@ impl CropScanApp {
                                                     this.finish_tilt_drag(cx)
                                                 }),
                                             )
-                                            .child(slider),
-                                    )
-                                    .child(div().text_xs().text_color(theme.muted).child("+45")),
+                                            .child(tilt_slider),
+                                    ),
                             )
                             .child(
                                 div()
@@ -3976,6 +3825,24 @@ impl Render for CropScanApp {
                     )
                     .into_any_element(),
             )
+        } else if self.zoom_drag_crop.is_some() {
+            Some(
+                div()
+                    .id("zoom-drag-overlay")
+                    .absolute()
+                    .inset_0()
+                    .cursor(CursorStyle::ResizeLeftRight)
+                    .on_mouse_move(cx.listener(Self::on_zoom_drag_move))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.finish_zoom_drag(cx)),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.finish_zoom_drag(cx)),
+                    )
+                    .into_any_element(),
+            )
         } else if self.accordion_resize.is_some() {
             Some(
                 div()
@@ -4237,6 +4104,47 @@ fn snapped_moved_rect(rect: NormRect, snap: SnapLines<'_>) -> NormRect {
             y: delta_y,
         },
     )
+}
+
+fn slider_track(
+    bounds_cell: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    fraction: f32,
+    theme: Theme,
+) -> AnyElement {
+    canvas(
+        move |bounds, _, _| {
+            *bounds_cell.borrow_mut() = Some(bounds);
+        },
+        move |bounds, _, window, _| {
+            let center_y = bounds.center().y.as_f32();
+            let track_height = 4.0;
+            let track = Bounds::new(
+                Point::new(bounds.left(), px(center_y - track_height / 2.0)),
+                gpui::size(bounds.size.width, px(track_height)),
+            );
+            window.paint_quad(fill(track, theme.border));
+
+            let fraction = fraction.clamp(0.0, 1.0);
+            let filled = Bounds::new(
+                track.origin,
+                gpui::size(px(track.size.width.as_f32() * fraction), track.size.height),
+            );
+            window.paint_quad(fill(filled, theme.accent));
+
+            let knob_size = 14.0;
+            let knob_center_x = track.left().as_f32() + track.size.width.as_f32() * fraction;
+            let knob = Bounds::new(
+                Point::new(
+                    px(knob_center_x - knob_size / 2.0),
+                    px(center_y - knob_size / 2.0),
+                ),
+                gpui::size(px(knob_size), px(knob_size)),
+            );
+            window.paint_quad(fill(knob, theme.accent));
+        },
+    )
+    .size_full()
+    .into_any_element()
 }
 
 fn action_button(label: impl Into<SharedString>, enabled: bool, theme: &Theme) -> Div {

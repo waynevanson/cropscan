@@ -80,9 +80,6 @@ pub struct PixelRect {
 pub const MIN_ZOOM: f32 = 0.25;
 /// Maximum output zoom factor.
 pub const MAX_ZOOM: f32 = 4.0;
-/// Zoom increment used by the zoom buttons.
-pub const ZOOM_STEP: f32 = 0.1;
-
 fn default_zoom() -> f32 {
     1.0
 }
@@ -118,17 +115,8 @@ impl Transform {
         self.quarter_turns = (self.quarter_turns + 3) % 4;
     }
 
-    pub fn zoom_by(&mut self, delta: f32) {
-        self.zoom = ((self.zoom + delta) * 10.0).round() / 10.0;
-        self.zoom = self.zoom.clamp(MIN_ZOOM, MAX_ZOOM);
-    }
-
     pub fn reset(&mut self) {
         *self = Self::default();
-    }
-
-    pub fn rotation_degrees(&self) -> u16 {
-        u16::from(self.quarter_turns % 4) * 90
     }
 }
 
@@ -141,9 +129,9 @@ pub struct BufferSection {
 }
 
 impl BufferSection {
-    pub fn new(index: usize) -> Self {
+    pub fn new(_index: usize) -> Self {
         Self {
-            name: format!("Buffer {}", index + 1),
+            name: "Buffer".into(),
             transform: Transform::default(),
         }
     }
@@ -180,16 +168,45 @@ pub fn apply_transform(image: RgbaImage, transform: Transform) -> RgbaImage {
         output = rotate90(&output);
     }
 
-    if transform.tilt_degrees.abs() > 0.01 {
-        output = rotate_about_center(
-            &output,
-            transform.tilt_degrees.to_radians(),
-            Interpolation::Bilinear,
-            Border::Constant(Rgba([255, 255, 255, 255])),
-        );
+    output = apply_tilt(output, transform.tilt_degrees);
+    apply_zoom(output, transform.zoom)
+}
+
+fn apply_tilt(image: RgbaImage, degrees: f32) -> RgbaImage {
+    if degrees.abs() < 0.01 {
+        return image;
+    }
+    let (width, height) = image.dimensions();
+    if width == 0 || height == 0 {
+        return image;
     }
 
-    apply_zoom(output, transform.zoom)
+    let theta = degrees.to_radians();
+    let cos = theta.cos().abs();
+    let sin = theta.sin().abs();
+    let w = width as f32;
+    let h = height as f32;
+    let max_scale_x = w / (w * cos + h * sin);
+    let max_scale_y = h / (w * sin + h * cos);
+    let scale = max_scale_x.min(max_scale_y).min(1.0) * 0.999;
+
+    let rotated = rotate_about_center(
+        &image,
+        theta,
+        Interpolation::Bilinear,
+        Border::Constant(Rgba([255, 255, 255, 255])),
+    );
+    let crop_width = ((w * scale).floor() as u32).clamp(1, width);
+    let crop_height = ((h * scale).floor() as u32).clamp(1, height);
+    let x = (width - crop_width) / 2;
+    let y = (height - crop_height) / 2;
+    let cropped = image::imageops::crop_imm(&rotated, x, y, crop_width, crop_height).to_image();
+    image::imageops::resize(
+        &cropped,
+        width,
+        height,
+        image::imageops::FilterType::Triangle,
+    )
 }
 
 fn apply_zoom(image: RgbaImage, zoom: f32) -> RgbaImage {
@@ -297,8 +314,8 @@ mod tests {
     }
 
     #[test]
-    fn tilt_keeps_the_canvas_size() {
-        let image = RgbaImage::from_pixel(30, 10, Rgba([1, 2, 3, 255]));
+    fn tilt_keeps_the_canvas_size_and_only_uses_source_pixels() {
+        let image = RgbaImage::from_pixel(30, 20, Rgba([1, 2, 3, 255]));
         let tilted = apply_transform(
             image,
             Transform {
@@ -307,7 +324,8 @@ mod tests {
                 zoom: 1.0,
             },
         );
-        assert_eq!(tilted.dimensions(), (30, 10));
+        assert_eq!(tilted.dimensions(), (30, 20));
+        assert!(tilted.pixels().all(|pixel| *pixel == Rgba([1, 2, 3, 255])));
     }
 
     #[test]
