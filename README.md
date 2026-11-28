@@ -24,9 +24,13 @@ straightening.
 - Navigates between the PDF, buffer, and selection views with back history.
 - Opens any selection in a full-page detail view with its own transformation
   controls: -90/+90 rotation, a 100%–400% zoom slider, and a -45 to +45 degree tilt
-  slider. Tilt crops to pixels from the original selection only.
+  slider. Tilt crops to pixels from the original selection only. The detail view
+  re-renders that selection from the PDF at the same 300 DPI used for export, so
+  what you see is what gets written out.
 - Shows live thumbnails of the transformed crops in the buffer, including
   selections restored from a saved project.
+- Renders page previews at the window's scale factor, so HiDPI displays show a
+  crisp page instead of a stretched bitmap.
 - Saves every selection as a high-resolution PNG in one output directory.
   Scans are rendered at **300 DPI** for export, matching the reference PDFs.
 - Follows the operating system's light/dark appearance.

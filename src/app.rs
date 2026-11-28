@@ -26,7 +26,11 @@ use crate::pdf::{self, PageBitmap};
 use crate::project::{self, ProjectDocumentSnapshot, ProjectSelection, ProjectSnapshot};
 use crate::window_state;
 
-const PREVIEW_SCALE: f32 = 1.6;
+/// Page previews are rendered at this many pixels per PDF point, multiplied by
+/// the window scale factor so the page stays crisp on HiDPI displays.
+const BASE_PREVIEW_SCALE: f32 = 1.6;
+/// Caps the preview render so one page stays inside a sane memory budget.
+const MAX_PREVIEW_SCALE: f32 = 3.2;
 /// PDF points are 1/72 inch; scans in the reference set are 300 DPI.
 const SAVE_SCALE: f32 = 300.0 / 72.0;
 const THUMBNAIL_SIDE: u32 = 420;
@@ -51,6 +55,16 @@ struct PdfDocument {
 struct PagePreview {
     render: Arc<RenderImage>,
     bitmap: RgbaImage,
+}
+
+/// A high-resolution selection preview rendered straight from the PDF, so the
+/// selection page shows the same pixels the exporter writes.
+struct DetailImage {
+    crop_id: u64,
+    /// Untransformed selection pixels at `SAVE_SCALE`.
+    base: Arc<RgbaImage>,
+    /// `base` with the selection transformation applied.
+    render: Arc<RenderImage>,
 }
 
 #[derive(Clone, Copy)]
@@ -251,10 +265,21 @@ pub struct CropScanApp {
     page_loading: bool,
     page_error: Option<String>,
     page_preview: Option<PagePreview>,
+    /// Pixels per PDF point used for page previews, derived from the window
+    /// scale factor so HiDPI displays are not fed an upscaled bitmap.
+    preview_scale: f32,
 
     buffers: Vec<BufferSection>,
     crops: Vec<Crop>,
+    /// Low-resolution renders for the buffer grid.
     thumbnails: HashMap<u64, Arc<RenderImage>>,
+    /// Full-resolution render for the open selection page.
+    detail_image: Option<DetailImage>,
+    /// Throwaway low-resolution render used while a transformation slider is
+    /// being dragged, so the control stays responsive.
+    detail_preview: Option<(u64, Arc<RenderImage>)>,
+    detail_loading: Option<u64>,
+    detail_generation: u64,
     next_crop_id: u64,
 
     pending_drag: Option<DragSelection>,
@@ -326,9 +351,14 @@ impl CropScanApp {
             page_loading: false,
             page_error: None,
             page_preview: None,
+            preview_scale: preview_scale_for(window),
             buffers: vec![BufferSection::new(0)],
             crops: Vec::new(),
             thumbnails: HashMap::new(),
+            detail_image: None,
+            detail_preview: None,
+            detail_loading: None,
+            detail_generation: 0,
             next_crop_id: 1,
             pending_drag: None,
             active_resize: None,
@@ -1003,6 +1033,7 @@ impl CropScanApp {
         }
 
         let page = self.current_page;
+        let scale = self.preview_scale;
 
         self.page_generation += 1;
         let generation = self.page_generation;
@@ -1019,7 +1050,7 @@ impl CropScanApp {
         cx.spawn(async move |this, cx| {
             let rendered = cx
                 .background_executor()
-                .spawn(async move { pdf::render_page(&bytes, page, PREVIEW_SCALE) })
+                .spawn(async move { pdf::render_page(&bytes, page, scale) })
                 .await;
 
             this.update(cx, |this, cx| {
@@ -1060,6 +1091,8 @@ impl CropScanApp {
         Ok(())
     }
 
+    /// Fills in the low-resolution crop sources used by the buffer grid. The
+    /// selection page renders its own full-resolution image instead.
     fn install_page_thumb_sources(&mut self, document_id: u64, page: usize, image: &RgbaImage) {
         let mut changed_buffers = Vec::new();
         for crop in &mut self.crops {
@@ -1115,6 +1148,7 @@ impl CropScanApp {
         }
 
         let generation = self.project_generation;
+        let scale = self.preview_scale;
         let requests = pages
             .into_iter()
             .map(|((document_id, page), bytes)| (document_id, page, bytes))
@@ -1134,7 +1168,7 @@ impl CropScanApp {
 
                 let rendered = cx
                     .background_executor()
-                    .spawn(async move { pdf::render_page(&bytes, page, PREVIEW_SCALE) })
+                    .spawn(async move { pdf::render_page(&bytes, page, scale) })
                     .await;
                 let Ok(bitmap) = rendered else {
                     continue;
@@ -1154,6 +1188,164 @@ impl CropScanApp {
             }
         })
         .detach();
+    }
+
+    // ---------------------------------------------------------------------
+    // Selection page rendering
+    // ---------------------------------------------------------------------
+
+    /// Returns the image the selection page should show: the full-resolution
+    /// render when it is ready, a cheap thumbnail render while a slider is being
+    /// dragged, and the grid thumbnail as a last resort.
+    fn detail_render(&self, id: u64) -> Option<Arc<RenderImage>> {
+        let dragging = self.tilt_drag_crop == Some(id) || self.zoom_drag_crop == Some(id);
+        if dragging
+            && let Some((preview_id, render)) = self.detail_preview.as_ref()
+            && *preview_id == id
+        {
+            return Some(render.clone());
+        }
+
+        self.detail_image
+            .as_ref()
+            .filter(|detail| detail.crop_id == id)
+            .map(|detail| detail.render.clone())
+            .or_else(|| self.thumbnails.get(&id).cloned())
+    }
+
+    /// Renders the open selection straight from the PDF at export resolution so
+    /// the selection page matches the exported PNG instead of a 115 DPI preview.
+    fn request_detail_image(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self
+            .detail_image
+            .as_ref()
+            .is_some_and(|detail| detail.crop_id == id)
+        {
+            return;
+        }
+
+        self.detail_generation += 1;
+        let generation = self.detail_generation;
+        self.detail_image = None;
+        self.detail_preview = None;
+        self.detail_loading = Some(id);
+
+        let Some(crop) = self.crops.iter().find(|crop| crop.id == id) else {
+            self.detail_loading = None;
+            return;
+        };
+        let (document_id, page, rect) = (crop.document_id, crop.page, crop.rect);
+        let Some(bytes) = self
+            .documents
+            .iter()
+            .find(|document| document.id == document_id)
+            .map(|document| document.bytes.clone())
+        else {
+            self.detail_loading = None;
+            return;
+        };
+
+        cx.spawn(async move |this, cx| {
+            let rendered = cx
+                .background_executor()
+                .spawn(async move {
+                    let bitmap = pdf::render_page(&bytes, page, SAVE_SCALE)?;
+                    let page_image = bitmap.to_rgba_image()?;
+                    crop_normalized(&page_image, rect)
+                        .context("the selection does not cover any pixels")
+                })
+                .await;
+
+            this.update(cx, |this, cx| {
+                if this.detail_generation != generation {
+                    return;
+                }
+                this.detail_loading = None;
+                match rendered {
+                    Ok(base) => this.install_detail_image(id, base, cx),
+                    Err(err) => {
+                        this.status = format!("Could not render the selection: {err:#}");
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn install_detail_image(&mut self, id: u64, base: RgbaImage, cx: &mut Context<Self>) {
+        let Some(crop) = self.crops.iter().find(|crop| crop.id == id) else {
+            return;
+        };
+        let transform = crop.transform;
+        let base = Arc::new(base);
+        let render = render_image(apply_transform((*base).clone(), transform));
+        self.detail_image = Some(DetailImage {
+            crop_id: id,
+            base,
+            render,
+        });
+        self.detail_preview = None;
+        cx.notify();
+    }
+
+    /// Applies a transformation change to the open selection page. Slider drags
+    /// use the low-resolution crop so the control keeps up with the pointer, and
+    /// the full-resolution render is rebuilt when the drag finishes.
+    fn refresh_detail(&mut self, interactive: bool) {
+        let Some(id) = self.open_selection else {
+            return;
+        };
+        let Some(crop) = self.crops.iter().find(|crop| crop.id == id) else {
+            return;
+        };
+        let transform = crop.transform;
+        let thumbnail = crop.thumb_source.clone();
+
+        if interactive {
+            self.detail_preview = thumbnail.map(|base| {
+                let render = render_image(apply_transform((*base).clone(), transform));
+                (id, render)
+            });
+            return;
+        }
+
+        self.detail_preview = None;
+
+        // The full-resolution base may still be rendering, in which case
+        // `rebuild_crop_thumbnail` has already refreshed the low-resolution
+        // fallback the selection page shows in the meantime.
+        if let Some(detail) = self
+            .detail_image
+            .as_mut()
+            .filter(|detail| detail.crop_id == id)
+        {
+            detail.render = render_image(apply_transform((*detail.base).clone(), transform));
+        }
+    }
+
+    /// Drops the selection page render when the page is no longer open so a
+    /// 300 DPI page crop does not sit in memory for the rest of the session.
+    fn release_detail_image(&mut self) {
+        if self.open_selection.is_none() {
+            self.detail_image = None;
+            self.detail_preview = None;
+            self.detail_loading = None;
+        }
+    }
+
+    /// Keeps the preview render in step with the display scale factor so moving
+    /// the window to a HiDPI screen re-renders the page at device resolution.
+    fn sync_preview_scale(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let scale = preview_scale_for(window);
+        if (self.preview_scale - scale).abs() < 0.01 {
+            return;
+        }
+        self.preview_scale = scale;
+        if self.active_document().is_some() {
+            self.render_current_page(cx);
+        }
     }
 
     fn previous_page(&mut self, cx: &mut Context<Self>) {
@@ -1400,6 +1592,9 @@ impl CropScanApp {
         self.tilt_slider_bounds.borrow_mut().take();
         self.zoom_drag_crop = None;
         self.zoom_slider_bounds.borrow_mut().take();
+        if let Some(id) = self.open_selection {
+            self.request_detail_image(id, cx);
+        }
         cx.notify();
     }
 
@@ -1451,6 +1646,7 @@ impl CropScanApp {
         self.zoom_drag_crop = None;
         self.zoom_slider_bounds.borrow_mut().take();
         self.status = "Adjust the transformations for this selection.".into();
+        self.request_detail_image(id, cx);
         cx.notify();
     }
 
@@ -1475,6 +1671,7 @@ impl CropScanApp {
             crop.transform.rotate_ccw();
         }
         self.rebuild_crop_thumbnail(id);
+        self.refresh_detail(false);
         self.status = "Updated the selection transformation.".into();
         self.mark_dirty(cx);
     }
@@ -1506,6 +1703,7 @@ impl CropScanApp {
         }
         crop.transform.zoom = zoom;
         self.rebuild_crop_thumbnail(id);
+        self.refresh_detail(true);
         cx.notify();
     }
 
@@ -1519,6 +1717,7 @@ impl CropScanApp {
             .find(|crop| crop.id == id)
             .map(|crop| crop.transform.zoom)
             .unwrap_or(1.0);
+        self.refresh_detail(false);
         self.status = format!("Selection zoom set to {:.0}%.", zoom * 100.0);
         self.mark_dirty(cx);
     }
@@ -1560,6 +1759,7 @@ impl CropScanApp {
         }
         crop.transform.tilt_degrees = degrees;
         self.rebuild_crop_thumbnail(id);
+        self.refresh_detail(true);
         cx.notify();
     }
 
@@ -1573,6 +1773,7 @@ impl CropScanApp {
             .find(|crop| crop.id == id)
             .map(|crop| crop.transform.tilt_degrees)
             .unwrap_or(0.0);
+        self.refresh_detail(false);
         self.status = format!("Selection tilt set to {tilt:+.0} degrees.");
         self.mark_dirty(cx);
     }
@@ -1594,6 +1795,7 @@ impl CropScanApp {
         };
         crop.transform.reset();
         self.rebuild_crop_thumbnail(id);
+        self.refresh_detail(false);
         self.status = "Reset the selection transformations.".into();
         self.mark_dirty(cx);
     }
@@ -3139,8 +3341,10 @@ impl CropScanApp {
             .find(|document| document.id == document_id)
             .map(|document| document.name.clone())
             .unwrap_or_else(|| "Missing PDF".into());
-        let thumbnail: AnyElement = match self.thumbnails.get(&id).cloned() {
-            Some(thumb) => img(ImageSource::Render(thumb))
+        // The selection page shows the same pixels the exporter writes: a fresh
+        // 300 DPI render of this selection rather than the grid thumbnail.
+        let thumbnail: AnyElement = match self.detail_render(id) {
+            Some(render) => img(ImageSource::Render(render))
                 .size_full()
                 .object_fit(ObjectFit::Contain)
                 .into_any_element(),
@@ -3151,7 +3355,7 @@ impl CropScanApp {
                 .justify_center()
                 .text_xs()
                 .text_color(theme.muted)
-                .child("Rendering thumbnail...")
+                .child("Rendering the selection at 300 DPI...")
                 .into_any_element(),
         };
 
@@ -3243,6 +3447,13 @@ impl CropScanApp {
                             .bg(theme.subtle_bg)
                             .child(thumbnail),
                     )
+                    .child(div().text_xs().text_color(theme.muted).child(
+                        if self.detail_loading == Some(id) {
+                            "Rendering the selection at 300 DPI...".to_string()
+                        } else {
+                            "Rendered at 300 DPI, matching the exported image.".to_string()
+                        },
+                    ))
                     .child(
                         div()
                             .flex()
@@ -3749,6 +3960,8 @@ impl CropScanApp {
 impl Render for CropScanApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.normalize_view();
+        self.release_detail_image();
+        self.sync_preview_scale(window, cx);
         let theme = Theme::from_appearance(window.appearance());
         let title = self.window_title();
         if self.last_title.as_deref() != Some(title.as_str()) {
@@ -4272,6 +4485,13 @@ fn resize_handle(
 
 fn buffer_color(index: usize) -> Hsla {
     rgb(BUFFER_COLORS[index % BUFFER_COLORS.len()]).into()
+}
+
+/// Pixels per PDF point for page previews. The base scale keeps a page readable
+/// at 1x, and multiplying by the window scale factor stops HiDPI displays from
+/// stretching the preview bitmap across twice as many device pixels.
+fn preview_scale_for(window: &Window) -> f32 {
+    (BASE_PREVIEW_SCALE * window.scale_factor()).clamp(BASE_PREVIEW_SCALE, MAX_PREVIEW_SCALE)
 }
 
 fn fit_bounds(bounds: Bounds<Pixels>, aspect: f32) -> Bounds<Pixels> {
