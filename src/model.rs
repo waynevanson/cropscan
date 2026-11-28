@@ -67,15 +67,6 @@ impl NormRect {
             height: y1 - y0,
         }
     }
-
-    /// Two crops may share an edge, but they may not share any area.
-    pub fn overlaps(&self, other: &Self) -> bool {
-        const EPSILON: f32 = 0.0001;
-        self.x + EPSILON < other.x + other.w
-            && self.x + self.w > other.x + EPSILON
-            && self.y + EPSILON < other.y + other.h
-            && self.y + self.h > other.y + EPSILON
-    }
 }
 
 /// A pixel-aligned crop rectangle.
@@ -103,14 +94,6 @@ impl Transform {
 
     pub fn rotate_ccw(&mut self) {
         self.quarter_turns = (self.quarter_turns + 3) % 4;
-    }
-
-    pub fn tilt_by(&mut self, degrees: f32) {
-        self.tilt_degrees = ((self.tilt_degrees + degrees) * 10.0).round() / 10.0;
-        self.tilt_degrees = self.tilt_degrees.clamp(-45.0, 45.0);
-        if self.tilt_degrees.abs() < 0.05 {
-            self.tilt_degrees = 0.0;
-        }
     }
 
     pub fn reset(&mut self) {
@@ -229,30 +212,6 @@ mod tests {
         assert!(px.y < 50);
         assert!(px.width >= 1);
         assert!(px.height >= 1);
-    }
-
-    #[test]
-    fn touching_crops_do_not_overlap() {
-        let a = NormRect {
-            x: 0.1,
-            y: 0.1,
-            w: 0.2,
-            h: 0.2,
-        };
-        let b = NormRect {
-            x: 0.3,
-            y: 0.1,
-            w: 0.2,
-            h: 0.2,
-        };
-        let c = NormRect {
-            x: 0.29,
-            y: 0.1,
-            w: 0.2,
-            h: 0.2,
-        };
-        assert!(!a.overlaps(&b));
-        assert!(a.overlaps(&c));
     }
 
     #[test]

@@ -15,15 +15,16 @@ straightening.
 - Finishes a crop when the mouse is released over the page background, even
   outside the printed page. Out-of-bounds drags show a grey selection; an
   out-of-bounds resize returns the crop to its previous area.
-- Refuses overlapping crops on the same page.
+- Allows selections to overlap. Holding Shift snaps a selection edge to nearby
+  page or selection edges while cropping, resizing, or moving.
 - Assigns every crop to a **buffer section**.
 - Groups the project, PDF files, and buffer selections into collapsible
   accordions, with independent scrolling for the PDF and buffer lists and a
   draggable sidebar divider.
 - Opens a dedicated buffer page from each buffer that shows all of its
-  selections as transformed thumbnails.
-- Keeps output orientation per selection: each crop has its own 90-degree
-  rotation and tilt/straighten adjustment (in 0.5-degree steps).
+  selections as an image-only grid.
+- Opens any selection in a full-page detail view with its own output orientation
+  controls: 90-degree rotation and a -45 to +45 degree tilt slider.
 - Shows live thumbnails of the transformed crops in each buffer, including
   selections restored from a saved project.
 - Saves every selection as a high-resolution PNG in one output directory.
@@ -91,10 +92,11 @@ document id, so importing several files with the same name is safe.
    **PDF FILES** accordion.
 2. Draw a crop by dragging on the page. It is added to the currently selected
    buffer. Drag inside a crop to move it, or drag its handles to resize it.
-   Releasing over the background around the page finishes the crop.
+   Releasing over the background around the page finishes the crop. Hold Shift
+   near another edge to snap to it.
 3. Add or select a buffer in the **Buffer selections** accordion.
-4. Press **Open** on a buffer to open its buffer page, review every transformed
-   selection, and set the output rotation and tilt for each selection.
+4. Press **Open** on a buffer to see its image grid, then click any selection to
+   open the full-page detail view and set its rotation and tilt.
 5. Choose an output directory (defaults to `~/Pictures/CropScan`), then press
    **Save images**.
 
