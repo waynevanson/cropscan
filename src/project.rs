@@ -80,6 +80,10 @@ pub struct ProjectSelection {
     pub page: usize,
     pub rect: NormRect,
     pub buffer: usize,
+    /// Output orientation for this selection. Older projects omitted this and
+    /// stored the orientation on the buffer instead.
+    #[serde(default)]
+    pub transform: Option<Transform>,
 }
 
 /// Runtime form of a document loaded from a project.
@@ -199,6 +203,11 @@ pub fn load(dir: &Path) -> Result<LoadedProject> {
         .map(|document| (document.id, document.page_sizes.len()))
         .collect::<HashMap<_, _>>();
     let buffer_count = file.buffers.len();
+    let buffer_transforms = file
+        .buffers
+        .iter()
+        .map(|buffer| buffer.transform)
+        .collect::<Vec<_>>();
     let mut selections = Vec::with_capacity(file.selections.len());
     for selection in file.selections {
         let Some(page_count) = page_counts.get(&selection.document_id) else {
@@ -210,12 +219,16 @@ pub fn load(dir: &Path) -> Result<LoadedProject> {
         let Some(rect) = sanitize_rect(selection.rect) else {
             continue;
         };
+        let buffer = selection.buffer.min(buffer_count - 1);
+        let transform =
+            sanitized_transform(selection.transform.unwrap_or(buffer_transforms[buffer]));
         selections.push(ProjectSelection {
             id: selection.id,
             document_id: selection.document_id,
             page: selection.page,
             rect,
-            buffer: selection.buffer.min(buffer_count - 1),
+            buffer,
+            transform: Some(transform),
         });
     }
 
@@ -455,6 +468,10 @@ mod tests {
                     h: 0.4,
                 },
                 buffer: 0,
+                transform: Some(Transform {
+                    quarter_turns: 1,
+                    tilt_degrees: 2.5,
+                }),
             }],
             next_selection_id: 4,
             next_document_id: 8,
@@ -477,8 +494,24 @@ mod tests {
         assert_eq!(file.documents[0].file, Some(PathBuf::from("pdfs/0007.pdf")));
         assert_eq!(file.selections.len(), 1);
         assert_eq!(file.selections[0].document_id, 7);
+        assert_eq!(
+            file.selections[0].transform,
+            Some(Transform {
+                quarter_turns: 1,
+                tilt_degrees: 2.5,
+            })
+        );
 
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn older_selections_without_a_transform_still_load() {
+        let selection: ProjectSelection = serde_json::from_str(
+            r#"{"id":1,"document_id":2,"page":0,"rect":{"x":0.1,"y":0.2,"w":0.3,"h":0.4},"buffer":0}"#,
+        )
+        .expect("parse selection");
+        assert!(selection.transform.is_none());
     }
 
     #[test]

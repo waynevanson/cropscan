@@ -30,6 +30,9 @@ const PREVIEW_SCALE: f32 = 1.6;
 /// PDF points are 1/72 inch; scans in the reference set are 300 DPI.
 const SAVE_SCALE: f32 = 300.0 / 72.0;
 const THUMBNAIL_SIDE: u32 = 420;
+const MIN_SIDEBAR_WIDTH: f32 = 260.0;
+const MAX_SIDEBAR_WIDTH: f32 = 640.0;
+const MIN_MAIN_WIDTH: f32 = 360.0;
 
 const BUFFER_COLORS: [u32; 8] = [
     0x2563eb, 0x059669, 0xd97706, 0xdc2626, 0x7c3aed, 0xdb2777, 0x0d9488, 0x65a30d,
@@ -52,6 +55,7 @@ struct PagePreview {
 struct DragSelection {
     start: NormPoint,
     current: NormPoint,
+    out_of_bounds: bool,
 }
 
 /// One of the eight grips on a crop rectangle.
@@ -112,6 +116,16 @@ struct CropResize {
     start: NormPoint,
     original: NormRect,
     current: NormRect,
+    out_of_bounds: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct CropMove {
+    crop_id: u64,
+    start: NormPoint,
+    original: NormRect,
+    current: NormRect,
+    out_of_bounds: bool,
 }
 
 #[derive(Clone)]
@@ -214,12 +228,16 @@ pub struct CropScanApp {
 
     pending_drag: Option<DragSelection>,
     active_resize: Option<CropResize>,
+    active_move: Option<CropMove>,
     hover_handle: Option<(u64, CropHandle)>,
+    hover_crop: Option<u64>,
     canvas_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     open_buffer: Option<usize>,
     project_output_expanded: bool,
     pdf_files_expanded: bool,
     buffer_selections_expanded: bool,
+    sidebar_width: f32,
+    sidebar_resize_start: Option<(f32, f32)>,
 
     save_dir: Option<PathBuf>,
     busy: bool,
@@ -276,12 +294,16 @@ impl CropScanApp {
             next_crop_id: 1,
             pending_drag: None,
             active_resize: None,
+            active_move: None,
             hover_handle: None,
+            hover_crop: None,
             canvas_bounds: Rc::new(RefCell::new(None)),
             open_buffer: None,
             project_output_expanded: true,
             pdf_files_expanded: true,
             buffer_selections_expanded: true,
+            sidebar_width: 400.0,
+            sidebar_resize_start: None,
             save_dir: default_output_dir(),
             busy: false,
             saving_project: false,
@@ -562,6 +584,7 @@ impl CropScanApp {
                 page: selection.page,
                 rect: selection.rect,
                 buffer: selection.buffer,
+                transform: selection.transform.unwrap_or_default(),
                 thumb_source: None,
             })
             .collect();
@@ -579,7 +602,9 @@ impl CropScanApp {
         self.page_loading = false;
         self.pending_drag = None;
         self.active_resize = None;
+        self.active_move = None;
         self.hover_handle = None;
+        self.hover_crop = None;
         self.open_buffer = None;
         self.save_dir = loaded.output_dir.or_else(default_output_dir);
 
@@ -629,6 +654,7 @@ impl CropScanApp {
                     page: crop.page,
                     rect: crop.rect,
                     buffer: crop.buffer,
+                    transform: Some(crop.transform),
                 })
                 .collect(),
             next_selection_id: self.next_crop_id,
@@ -850,7 +876,9 @@ impl CropScanApp {
                 self.page_preview = None;
                 self.pending_drag = None;
                 self.active_resize = None;
+                self.active_move = None;
                 self.hover_handle = None;
+                self.hover_crop = None;
             }
         }
 
@@ -902,7 +930,9 @@ impl CropScanApp {
             self.page_preview = None;
             self.pending_drag = None;
             self.active_resize = None;
+            self.active_move = None;
             self.hover_handle = None;
+            self.hover_crop = None;
             cx.notify();
             return;
         };
@@ -920,7 +950,9 @@ impl CropScanApp {
         self.page_preview = None;
         self.pending_drag = None;
         self.active_resize = None;
+        self.active_move = None;
         self.hover_handle = None;
+        self.hover_crop = None;
         cx.notify();
 
         cx.spawn(async move |this, cx| {
@@ -1178,7 +1210,7 @@ impl CropScanApp {
                     document_name: document.name.clone(),
                     page: crop.page,
                     rect: crop.rect,
-                    transform: buffer.transform,
+                    transform: crop.transform,
                     buffer_name: buffer.name.clone(),
                 })
             })
@@ -1286,7 +1318,9 @@ impl CropScanApp {
         self.open_buffer = Some(index);
         self.pending_drag = None;
         self.active_resize = None;
+        self.active_move = None;
         self.hover_handle = None;
+        self.hover_crop = None;
         self.status = format!(
             "Showing all {} selection(s) in {}.",
             self.buffer_crop_count(index),
@@ -1318,49 +1352,60 @@ impl CropScanApp {
         self.mark_dirty(cx);
     }
 
-    fn rotate_selected_buffer(&mut self, clockwise: bool, cx: &mut Context<Self>) {
-        let Some(buffer) = self.buffers.get_mut(self.selected_buffer) else {
+    fn rotate_crop(&mut self, id: u64, clockwise: bool, cx: &mut Context<Self>) {
+        let Some(crop) = self.crops.iter_mut().find(|crop| crop.id == id) else {
             return;
         };
         if clockwise {
-            buffer.transform.rotate_cw();
+            crop.transform.rotate_cw();
         } else {
-            buffer.transform.rotate_ccw();
+            crop.transform.rotate_ccw();
         }
-        let index = self.selected_buffer;
-        self.rebuild_buffer_thumbnails(index);
+        self.rebuild_crop_thumbnail(id);
+        self.status = "Updated the selection orientation.".into();
         self.mark_dirty(cx);
     }
 
-    fn tilt_selected_buffer(&mut self, degrees: f32, cx: &mut Context<Self>) {
-        let Some(buffer) = self.buffers.get_mut(self.selected_buffer) else {
+    fn tilt_crop(&mut self, id: u64, degrees: f32, cx: &mut Context<Self>) {
+        let Some(crop) = self.crops.iter_mut().find(|crop| crop.id == id) else {
             return;
         };
-        buffer.transform.tilt_by(degrees);
-        let index = self.selected_buffer;
-        self.rebuild_buffer_thumbnails(index);
+        crop.transform.tilt_by(degrees);
+        self.rebuild_crop_thumbnail(id);
+        self.status = format!("Tilted the selection by {degrees:+.1} degrees.");
         self.mark_dirty(cx);
     }
 
-    fn reset_selected_buffer(&mut self, cx: &mut Context<Self>) {
-        let Some(buffer) = self.buffers.get_mut(self.selected_buffer) else {
+    fn reset_crop_transform(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(crop) = self.crops.iter_mut().find(|crop| crop.id == id) else {
             return;
         };
-        buffer.transform.reset();
-        let index = self.selected_buffer;
-        self.rebuild_buffer_thumbnails(index);
+        crop.transform.reset();
+        self.rebuild_crop_thumbnail(id);
+        self.status = "Reset the selection orientation.".into();
         self.mark_dirty(cx);
+    }
+
+    fn rebuild_crop_thumbnail(&mut self, id: u64) {
+        let Some((base, transform)) =
+            self.crops
+                .iter()
+                .find(|crop| crop.id == id)
+                .and_then(|crop| {
+                    crop.thumb_source
+                        .as_ref()
+                        .map(|base| (base.clone(), crop.transform))
+                })
+        else {
+            self.thumbnails.remove(&id);
+            return;
+        };
+
+        let transformed = apply_transform((*base).clone(), transform);
+        self.thumbnails.insert(id, render_image(transformed));
     }
 
     fn rebuild_buffer_thumbnails(&mut self, buffer_index: usize) {
-        let Some(transform) = self
-            .buffers
-            .get(buffer_index)
-            .map(|buffer| buffer.transform)
-        else {
-            return;
-        };
-
         let items = self
             .crops
             .iter()
@@ -1368,11 +1413,11 @@ impl CropScanApp {
             .filter_map(|crop| {
                 crop.thumb_source
                     .as_ref()
-                    .map(|base| (crop.id, base.clone()))
+                    .map(|base| (crop.id, crop.transform, base.clone()))
             })
             .collect::<Vec<_>>();
 
-        for (id, base) in items {
+        for (id, transform, base) in items {
             let transformed = apply_transform((*base).clone(), transform);
             self.thumbnails.insert(id, render_image(transformed));
         }
@@ -1384,9 +1429,8 @@ impl CropScanApp {
             .crops
             .iter()
             .filter_map(|crop| {
-                let buffer = self.buffers.get(crop.buffer)?;
                 let base = crop.thumb_source.as_ref()?;
-                Some((crop.id, buffer.transform, base.clone()))
+                Some((crop.id, crop.transform, base.clone()))
             })
             .collect::<Vec<_>>();
 
@@ -1429,10 +1473,42 @@ impl CropScanApp {
                 start,
                 original,
                 current: original,
+                out_of_bounds: false,
             });
             self.pending_drag = None;
+            self.active_move = None;
             self.hover_handle = Some((crop_id, handle));
+            self.hover_crop = None;
             self.status = "Drag the handle to resize the selection.".into();
+            cx.notify();
+            return;
+        }
+
+        if let Some(crop_id) = self.crop_at(event.position) {
+            let Some(start) = self.normalised_raw(event.position) else {
+                return;
+            };
+            let Some(original) = self
+                .crops
+                .iter()
+                .find(|crop| crop.id == crop_id)
+                .map(|crop| crop.rect)
+            else {
+                return;
+            };
+
+            self.active_move = Some(CropMove {
+                crop_id,
+                start,
+                original,
+                current: original,
+                out_of_bounds: false,
+            });
+            self.pending_drag = None;
+            self.active_resize = None;
+            self.hover_handle = None;
+            self.hover_crop = Some(crop_id);
+            self.status = "Drag to move the selection.".into();
             cx.notify();
             return;
         }
@@ -1444,9 +1520,12 @@ impl CropScanApp {
         self.pending_drag = Some(DragSelection {
             start: position,
             current: position,
+            out_of_bounds: false,
         });
         self.active_resize = None;
+        self.active_move = None;
         self.hover_handle = None;
+        self.hover_crop = None;
         self.status = "Drag to size the crop, then release over the page background.".into();
         cx.notify();
     }
@@ -1458,34 +1537,60 @@ impl CropScanApp {
         cx: &mut Context<Self>,
     ) {
         if let Some(mut drag) = self.pending_drag {
+            let outside = self.pointer_outside_page(event.position);
             let Some(position) = self.normalised_at(event.position, true) else {
                 return;
             };
             drag.current = position;
+            drag.out_of_bounds = outside;
             self.pending_drag = Some(drag);
             cx.notify();
             return;
         }
 
         if let Some(mut resize) = self.active_resize {
-            let Some(position) = self.normalised_raw(event.position) else {
-                return;
-            };
-            let delta = NormPoint {
-                x: position.x - resize.start.x,
-                y: position.y - resize.start.y,
-            };
-            let (min_width, min_height) = self.minimum_crop_fraction();
-            resize.current =
-                resized_rect(resize.original, resize.handle, delta, min_width, min_height);
+            let outside = self.pointer_outside_page(event.position);
+            resize.out_of_bounds = outside;
+            if outside {
+                resize.current = resize.original;
+            } else if let Some(position) = self.normalised_raw(event.position) {
+                let delta = NormPoint {
+                    x: position.x - resize.start.x,
+                    y: position.y - resize.start.y,
+                };
+                let (min_width, min_height) = self.minimum_crop_fraction();
+                resize.current =
+                    resized_rect(resize.original, resize.handle, delta, min_width, min_height);
+            }
             self.active_resize = Some(resize);
             cx.notify();
             return;
         }
 
-        let hovered = self.crop_handle_at(event.position);
-        if hovered != self.hover_handle {
-            self.hover_handle = hovered;
+        if let Some(mut moving) = self.active_move {
+            let Some(position) = self.normalised_raw(event.position) else {
+                return;
+            };
+            let delta = NormPoint {
+                x: position.x - moving.start.x,
+                y: position.y - moving.start.y,
+            };
+            moving.current = moved_rect(moving.original, delta);
+            moving.out_of_bounds = self.pointer_outside_page(event.position);
+            self.active_move = Some(moving);
+            cx.notify();
+            return;
+        }
+
+        let hovered_handle = self.crop_handle_at(event.position);
+        let hovered_crop = if hovered_handle.is_none() {
+            self.crop_at(event.position)
+        } else {
+            None
+        };
+        if hovered_handle != self.hover_handle || hovered_crop != self.hover_crop {
+            self.hover_handle = hovered_handle;
+            self.hover_crop = hovered_crop;
             cx.notify();
         }
     }
@@ -1500,6 +1605,8 @@ impl CropScanApp {
             self.finish_pending_selection(event.position, cx);
         } else if self.active_resize.is_some() {
             self.finish_crop_resize(event.position, cx);
+        } else if self.active_move.is_some() {
+            self.finish_crop_move(event.position, cx);
         }
     }
 
@@ -1523,11 +1630,16 @@ impl CropScanApp {
                 self.finish_crop_resize(event.position, cx);
                 return;
             }
+            if self.active_move.is_some() {
+                self.finish_crop_move(event.position, cx);
+                return;
+            }
         }
 
         let cancelled_drag = self.pending_drag.take().is_some();
         let cancelled_resize = self.active_resize.take().is_some();
-        if cancelled_drag || cancelled_resize {
+        let cancelled_move = self.active_move.take().is_some();
+        if cancelled_drag || cancelled_resize || cancelled_move {
             self.status = "Selection cancelled: release over the page background to finish.".into();
             cx.notify();
         }
@@ -1597,13 +1709,12 @@ impl CropScanApp {
             page: self.current_page,
             rect,
             buffer,
+            transform: Transform::default(),
             thumb_source: Some(thumb_source.clone()),
         });
 
-        if let Some(buffer_settings) = self.buffers.get(buffer) {
-            let transformed = apply_transform((*thumb_source).clone(), buffer_settings.transform);
-            self.thumbnails.insert(id, render_image(transformed));
-        }
+        self.thumbnails
+            .insert(id, render_image((*thumb_source).clone()));
 
         self.status = format!(
             "Added a selection on page {} to {buffer_name}.",
@@ -1616,6 +1727,11 @@ impl CropScanApp {
         let Some(mut resize) = self.active_resize.take() else {
             return;
         };
+        if self.pointer_outside_page(position) {
+            self.status = "Resize cancelled: the selection returned to its previous area.".into();
+            cx.notify();
+            return;
+        }
         if let Some(position) = self.normalised_raw(position) {
             let delta = NormPoint {
                 x: position.x - resize.start.x,
@@ -1624,6 +1740,7 @@ impl CropScanApp {
             let (min_width, min_height) = self.minimum_crop_fraction();
             resize.current =
                 resized_rect(resize.original, resize.handle, delta, min_width, min_height);
+            resize.out_of_bounds = false;
         }
         self.commit_crop_resize(resize, cx);
     }
@@ -1632,7 +1749,7 @@ impl CropScanApp {
         let Some(index) = self.crops.iter().position(|crop| crop.id == resize.crop_id) else {
             return;
         };
-        let (document_id, page, buffer) = {
+        let (document_id, page, _buffer) = {
             let crop = &self.crops[index];
             (crop.document_id, crop.page, crop.buffer)
         };
@@ -1670,9 +1787,74 @@ impl CropScanApp {
 
         self.crops[index].rect = resize.current;
         self.crops[index].thumb_source = Some(thumb_source);
-        self.rebuild_buffer_thumbnails(buffer);
+        self.rebuild_crop_thumbnail(resize.crop_id);
         self.status = format!("Resized the selection on page {}.", page + 1);
         self.mark_dirty(cx);
+    }
+
+    fn finish_crop_move(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(mut moving) = self.active_move.take() else {
+            return;
+        };
+        if let Some(position) = self.normalised_raw(position) {
+            let delta = NormPoint {
+                x: position.x - moving.start.x,
+                y: position.y - moving.start.y,
+            };
+            moving.current = moved_rect(moving.original, delta);
+        }
+        self.commit_crop_move(moving, cx);
+    }
+
+    fn commit_crop_move(&mut self, moving: CropMove, cx: &mut Context<Self>) {
+        let Some(index) = self.crops.iter().position(|crop| crop.id == moving.crop_id) else {
+            return;
+        };
+        let (document_id, page, _buffer) = {
+            let crop = &self.crops[index];
+            (crop.document_id, crop.page, crop.buffer)
+        };
+
+        if self.crops.iter().any(|crop| {
+            crop.id != moving.crop_id
+                && crop.document_id == document_id
+                && crop.page == page
+                && crop.rect.overlaps(&moving.current)
+        }) {
+            self.status = "Crops on the same page may not overlap. The crop was not moved.".into();
+            cx.notify();
+            return;
+        }
+
+        let Some(thumb_source) = self.make_thumbnail_source(moving.current) else {
+            self.status = "Could not extract that region from the rendered page.".into();
+            cx.notify();
+            return;
+        };
+
+        self.crops[index].rect = moving.current;
+        self.crops[index].thumb_source = Some(thumb_source);
+        self.rebuild_crop_thumbnail(moving.crop_id);
+        self.status = format!("Moved the selection on page {}.", page + 1);
+        self.mark_dirty(cx);
+    }
+
+    fn crop_at(&self, position: Point<Pixels>) -> Option<u64> {
+        let point = self.normalised_at(position, false)?;
+        let document_id = self.current_document_id?;
+
+        for crop in self.crops.iter().rev() {
+            if crop.document_id == document_id
+                && crop.page == self.current_page
+                && point.x >= crop.rect.x
+                && point.x <= crop.rect.x + crop.rect.w
+                && point.y >= crop.rect.y
+                && point.y <= crop.rect.y + crop.rect.h
+            {
+                return Some(crop.id);
+            }
+        }
+        None
     }
 
     fn crop_handle_at(&self, position: Point<Pixels>) -> Option<(u64, CropHandle)> {
@@ -1701,6 +1883,16 @@ impl CropScanApp {
         None
     }
 
+    fn pointer_outside_page(&self, position: Point<Pixels>) -> bool {
+        let Some(bounds) = *self.canvas_bounds.borrow() else {
+            return true;
+        };
+        let Some(aspect) = self.current_page_aspect() else {
+            return true;
+        };
+        !fit_bounds(bounds, aspect).contains(&position)
+    }
+
     fn minimum_crop_fraction(&self) -> (f32, f32) {
         self.page_preview
             .as_ref()
@@ -1713,10 +1905,14 @@ impl CropScanApp {
     }
 
     fn page_cursor(&self) -> CursorStyle {
-        if let Some(resize) = self.active_resize {
+        if self.active_move.is_some() {
+            CursorStyle::ClosedHand
+        } else if let Some(resize) = self.active_resize {
             resize.handle.cursor()
         } else if let Some((_, handle)) = self.hover_handle {
             handle.cursor()
+        } else if self.hover_crop.is_some() {
+            CursorStyle::OpenHand
         } else {
             CursorStyle::Crosshair
         }
@@ -1774,6 +1970,44 @@ impl CropScanApp {
         let preview = self.page_preview.as_ref()?;
         let crop = crop_normalized(&preview.bitmap, rect)?;
         Some(Arc::new(downscale_to_fit(crop, THUMBNAIL_SIDE)))
+    }
+
+    fn start_sidebar_resize(
+        &mut self,
+        event: &MouseDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sidebar_resize_start = Some((event.position.x.as_f32(), self.sidebar_width));
+        self.status = "Drag to resize the sidebar.".into();
+        cx.notify();
+    }
+
+    fn on_sidebar_resize_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((start_x, start_width)) = self.sidebar_resize_start else {
+            return;
+        };
+        let viewport_width = window.viewport_size().width.as_f32();
+        let max_width =
+            (viewport_width - MIN_MAIN_WIDTH).clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH);
+        let width =
+            (start_width + event.position.x.as_f32() - start_x).clamp(MIN_SIDEBAR_WIDTH, max_width);
+        if (self.sidebar_width - width).abs() > 0.1 {
+            self.sidebar_width = width;
+            cx.notify();
+        }
+    }
+
+    fn finish_sidebar_resize(&mut self, cx: &mut Context<Self>) {
+        if self.sidebar_resize_start.take().is_some() {
+            self.status = format!("Sidebar width: {:.0} px.", self.sidebar_width);
+            cx.notify();
+        }
     }
 
     fn remove_crop(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -1881,8 +2115,9 @@ impl CropScanApp {
 
         div()
             .h_full()
-            .w(px(400.0))
+            .w(px(self.sidebar_width))
             .flex_shrink_0()
+            .relative()
             .flex()
             .flex_col()
             .bg(theme.sidebar_bg)
@@ -1927,6 +2162,26 @@ impl CropScanApp {
                             .text_xs()
                             .text_color(if self.busy { theme.accent } else { theme.muted })
                             .child(self.status.clone()),
+                    ),
+            )
+            .child(
+                div()
+                    .id("sidebar-resize-handle")
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right_0()
+                    .w(px(6.0))
+                    .cursor(CursorStyle::ResizeLeftRight)
+                    .hover(move |style| style.bg(theme.accent.opacity(0.35)))
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::start_sidebar_resize))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.finish_sidebar_resize(cx)),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.finish_sidebar_resize(cx)),
                     ),
             )
     }
@@ -2447,7 +2702,18 @@ impl CropScanApp {
                 .border_color(theme.border)
                 .bg(theme.panel_bg)
                 .child(buffer_list)
-                .child(self.render_buffer_transform_controls(theme, cx))
+                .child(
+                    action_button(
+                        "Delete this buffer",
+                        self.buffers.len() > 1 && !self.busy,
+                        theme,
+                    )
+                    .id("delete-selected-buffer")
+                    .when(self.buffers.len() > 1 && !self.busy, |button| {
+                        button
+                            .on_click(cx.listener(|this, _, _, cx| this.delete_selected_buffer(cx)))
+                    }),
+                )
                 .child(
                     div()
                         .flex()
@@ -2464,142 +2730,6 @@ impl CropScanApp {
                 .child(selections),
         );
         section
-    }
-
-    fn render_buffer_transform_controls(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let Some(buffer) = self.buffers.get(self.selected_buffer) else {
-            return div();
-        };
-        let transform = buffer.transform;
-        let can_delete = self.buffers.len() > 1 && !self.busy;
-        let mut controls = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_3()
-            .rounded_md()
-            .bg(theme.subtle_bg)
-            .border_1()
-            .border_color(theme.border)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.muted)
-                            .child("OUTPUT ORIENTATION"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted)
-                            .child(format!("{} deg", transform.rotation_degrees())),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        action_button("Rotate -90", !self.busy, theme)
-                            .id(("rotate-ccw", self.selected_buffer))
-                            .on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.rotate_selected_buffer(false, cx)
-                                }),
-                            ),
-                    )
-                    .child(
-                        action_button("Rotate +90", !self.busy, theme)
-                            .id(("rotate-cw", self.selected_buffer))
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.rotate_selected_buffer(true, cx)),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().text_xs().text_color(theme.muted).child("Tilt"))
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("{:+.1} deg", transform.tilt_degrees)),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        action_button("Reset", !self.busy, theme)
-                            .id(("transform-reset", self.selected_buffer))
-                            .on_click(cx.listener(|this, _, _, cx| this.reset_selected_buffer(cx))),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        action_button("-5", !self.busy, theme)
-                            .id(("tilt-minus-5", self.selected_buffer))
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.tilt_selected_buffer(-5.0, cx)),
-                            ),
-                    )
-                    .child(
-                        action_button("-0.5", !self.busy, theme)
-                            .id(("tilt-minus", self.selected_buffer))
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.tilt_selected_buffer(-0.5, cx)),
-                            ),
-                    )
-                    .child(
-                        action_button("+0.5", !self.busy, theme)
-                            .id(("tilt-plus", self.selected_buffer))
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.tilt_selected_buffer(0.5, cx)),
-                            ),
-                    )
-                    .child(
-                        action_button("+5", !self.busy, theme)
-                            .id(("tilt-plus-5", self.selected_buffer))
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.tilt_selected_buffer(5.0, cx)),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted)
-                    .child("Rotation and tilt apply to every crop in this buffer."),
-            )
-            .child(
-                action_button("Delete this buffer", can_delete, theme)
-                    .id(("delete-buffer", self.selected_buffer))
-                    .when(can_delete, |button| {
-                        button
-                            .on_click(cx.listener(|this, _, _, cx| this.delete_selected_buffer(cx)))
-                    }),
-            );
-
-        if self.open_buffer == Some(self.selected_buffer) {
-            controls = controls.child(
-                action_button("Close buffer page", !self.busy, theme)
-                    .id(("close-buffer-page-controls", self.selected_buffer))
-                    .when(!self.busy, |button| {
-                        button.on_click(cx.listener(|this, _, _, cx| this.close_buffer_page(cx)))
-                    }),
-            );
-        }
-        controls
     }
 
     fn render_save_button(&self, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -2628,7 +2758,6 @@ impl CropScanApp {
             return div();
         };
         let buffer_name = buffer.name.clone();
-        let transform = buffer.transform;
         let count = self.buffer_crop_count(index);
 
         let mut cards = Vec::new();
@@ -2642,6 +2771,7 @@ impl CropScanApp {
                 .find(|document| document.id == document_id)
                 .map(|document| document.name.clone())
                 .unwrap_or_else(|| "Missing PDF".into());
+            let transform = crop.transform;
             let thumb = self.thumbnails.get(&id).cloned();
             let thumbnail: AnyElement = match thumb {
                 Some(thumb) => img(ImageSource::Render(thumb))
@@ -2662,7 +2792,7 @@ impl CropScanApp {
             cards.push(
                 div()
                     .id(("buffer-card", id))
-                    .w(px(220.0))
+                    .w(px(260.0))
                     .flex()
                     .flex_col()
                     .gap_2()
@@ -2674,7 +2804,7 @@ impl CropScanApp {
                     .child(
                         div()
                             .w_full()
-                            .h(px(170.0))
+                            .h(px(190.0))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -2695,11 +2825,120 @@ impl CropScanApp {
                                     .child(document_name),
                             )
                             .child(div().text_xs().text_color(theme.muted).child(format!(
-                                "Page {} · {:.0}% x {:.0}%",
+                                "Page {} · {:.0}% x {:.0}% · {} deg / {:+.1} deg",
                                 page + 1,
                                 crop.rect.w * 100.0,
-                                crop.rect.h * 100.0
+                                crop.rect.h * 100.0,
+                                transform.rotation_degrees(),
+                                transform.tilt_degrees
                             ))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .p_2()
+                            .rounded_md()
+                            .bg(theme.subtle_bg)
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.muted)
+                                    .child("OUTPUT ORIENTATION"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        action_button("-90 deg", !self.busy, theme)
+                                            .id(("crop-rotate-ccw", id))
+                                            .when(!self.busy, |button| {
+                                                button.on_click(cx.listener(
+                                                    move |this, _, _, cx| {
+                                                        this.rotate_crop(id, false, cx)
+                                                    },
+                                                ))
+                                            }),
+                                    )
+                                    .child(
+                                        action_button("+90 deg", !self.busy, theme)
+                                            .id(("crop-rotate-cw", id))
+                                            .when(!self.busy, |button| {
+                                                button.on_click(cx.listener(
+                                                    move |this, _, _, cx| {
+                                                        this.rotate_crop(id, true, cx)
+                                                    },
+                                                ))
+                                            }),
+                                    )
+                                    .child(
+                                        action_button("Reset", !self.busy, theme)
+                                            .id(("crop-rotate-reset", id))
+                                            .when(!self.busy, |button| {
+                                                button.on_click(cx.listener(
+                                                    move |this, _, _, cx| {
+                                                        this.reset_crop_transform(id, cx)
+                                                    },
+                                                ))
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        action_button("-5", !self.busy, theme)
+                                            .id(("crop-tilt-minus-5", id))
+                                            .when(!self.busy, |button| {
+                                                button.on_click(cx.listener(
+                                                    move |this, _, _, cx| {
+                                                        this.tilt_crop(id, -5.0, cx)
+                                                    },
+                                                ))
+                                            }),
+                                    )
+                                    .child(
+                                        action_button("-0.5", !self.busy, theme)
+                                            .id(("crop-tilt-minus", id))
+                                            .when(!self.busy, |button| {
+                                                button.on_click(cx.listener(
+                                                    move |this, _, _, cx| {
+                                                        this.tilt_crop(id, -0.5, cx)
+                                                    },
+                                                ))
+                                            }),
+                                    )
+                                    .child(
+                                        action_button("+0.5", !self.busy, theme)
+                                            .id(("crop-tilt-plus", id))
+                                            .when(!self.busy, |button| {
+                                                button.on_click(cx.listener(
+                                                    move |this, _, _, cx| {
+                                                        this.tilt_crop(id, 0.5, cx)
+                                                    },
+                                                ))
+                                            }),
+                                    )
+                                    .child(
+                                        action_button("+5", !self.busy, theme)
+                                            .id(("crop-tilt-plus-5", id))
+                                            .when(!self.busy, |button| {
+                                                button.on_click(cx.listener(
+                                                    move |this, _, _, cx| {
+                                                        this.tilt_crop(id, 5.0, cx)
+                                                    },
+                                                ))
+                                            }),
+                                    ),
+                            ),
                     )
                     .child(
                         div()
@@ -2804,10 +3043,9 @@ impl CropScanApp {
                             ),
                     )
                     .child(div().text_xs().text_color(theme.muted).child(format!(
-                        "{} selection{} · {} deg",
+                        "{} selection{}",
                         count,
-                        if count == 1 { "" } else { "s" },
-                        transform.rotation_degrees()
+                        if count == 1 { "" } else { "s" }
                     )))
                     .child(div().flex_1())
                     .child(self.render_save_button(theme, cx)),
@@ -2892,12 +3130,9 @@ impl CropScanApp {
                     )
                     .child(next)
                     .child(div().flex_1())
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted)
-                            .child("Drag a rectangle to crop, or drag a handle to resize."),
-                    )
+                    .child(div().text_xs().text_color(theme.muted).child(
+                        "Drag to crop, drag a handle to resize, or drag inside a crop to move it.",
+                    ))
                     .child(save),
             )
             .child(
@@ -2956,7 +3191,7 @@ impl CropScanApp {
             let subtitle = if self.project_dir.is_some() {
                 "Every PDF you import is stored inside this project folder."
             } else {
-                "Projects keep your imported PDFs, crops, and buffer transforms together."
+                "Projects keep your imported PDFs, crops, and selection orientations together."
             };
 
             return div()
@@ -3049,6 +3284,7 @@ impl CropScanApp {
         let aspect = self.current_page_aspect().unwrap_or(1.0);
         let page_render = preview.render.clone();
         let active_resize = self.active_resize;
+        let active_move = self.active_move;
         let resize_invalid = active_resize
             .map(|resize| {
                 resize
@@ -3062,22 +3298,51 @@ impl CropScanApp {
                     })
             })
             .unwrap_or(false);
+        let move_invalid = active_move
+            .map(|moving| {
+                self.crops.iter().any(|crop| {
+                    crop.id != moving.crop_id
+                        && crop.document_id == document_id
+                        && crop.page == self.current_page
+                        && crop.rect.overlaps(&moving.current)
+                })
+            })
+            .unwrap_or(false);
         let crops = self
             .crops
             .iter()
             .filter(|crop| crop.document_id == document_id && crop.page == self.current_page)
             .map(|crop| {
-                let resizing = active_resize.filter(|resize| resize.crop_id == crop.id);
-                let rect = resizing.map(|resize| resize.current).unwrap_or(crop.rect);
-                (rect, crop.buffer, resizing.is_some() && resize_invalid)
+                if let Some(moving) = active_move.filter(|moving| moving.crop_id == crop.id) {
+                    (
+                        moving.current,
+                        crop.buffer,
+                        moving.out_of_bounds,
+                        move_invalid,
+                    )
+                } else if let Some(resize) =
+                    active_resize.filter(|resize| resize.crop_id == crop.id)
+                {
+                    (
+                        resize.current,
+                        crop.buffer,
+                        resize.out_of_bounds,
+                        resize_invalid,
+                    )
+                } else {
+                    (crop.rect, crop.buffer, false, false)
+                }
             })
             .collect::<Vec<_>>();
 
-        let drag_rect = self
-            .pending_drag
-            .map(|drag| NormRect::from_points(drag.start, drag.current));
+        let drag_rect = self.pending_drag.map(|drag| {
+            (
+                NormRect::from_points(drag.start, drag.current),
+                drag.out_of_bounds,
+            )
+        });
         let drag_overlaps = drag_rect
-            .map(|rect| {
+            .map(|(rect, _)| {
                 self.crops.iter().any(|crop| {
                     crop.document_id == document_id
                         && crop.page == self.current_page
@@ -3102,26 +3367,32 @@ impl CropScanApp {
                     false,
                 );
 
-                for (rect, buffer_index, invalid) in &crops {
+                for (rect, buffer_index, out_of_bounds, invalid) in &crops {
                     let crop_bounds = norm_to_bounds(image_bounds, *rect);
-                    let color = if *invalid {
+                    let color = if *out_of_bounds {
+                        color(0x9ca3af)
+                    } else if *invalid {
                         color(0xef4444)
                     } else {
                         buffer_color(*buffer_index)
                     };
-                    window.paint_quad(fill(crop_bounds, color.opacity(0.12)));
+                    let fill_opacity = if *out_of_bounds { 0.32 } else { 0.12 };
+                    window.paint_quad(fill(crop_bounds, color.opacity(fill_opacity)));
                     window.paint_quad(outline(crop_bounds, color, BorderStyle::Solid));
                     paint_crop_handles(window, crop_bounds, color);
                 }
 
-                if let Some(rect) = drag_rect {
+                if let Some((rect, out_of_bounds)) = drag_rect {
                     let crop_bounds = norm_to_bounds(image_bounds, rect);
-                    let color = if drag_overlaps {
-                        rgb(0xef4444)
+                    let color = if out_of_bounds {
+                        color(0x9ca3af)
+                    } else if drag_overlaps {
+                        color(0xef4444)
                     } else {
-                        rgb(0x60a5fa)
+                        color(0x60a5fa)
                     };
-                    window.paint_quad(fill(crop_bounds, color.opacity(0.22)));
+                    let fill_opacity = if out_of_bounds { 0.32 } else { 0.22 };
+                    window.paint_quad(fill(crop_bounds, color.opacity(fill_opacity)));
                     window.paint_quad(outline(crop_bounds, color, BorderStyle::Solid));
                 }
             },
@@ -3160,7 +3431,7 @@ impl Render for CropScanApp {
             .child(sidebar)
             .child(main);
 
-        match window.window_decorations() {
+        let root: AnyElement = match window.window_decorations() {
             Decorations::Server => div()
                 .size_full()
                 .flex()
@@ -3181,6 +3452,32 @@ impl Render for CropScanApp {
                     .children(client_resize_handles())
                     .into_any_element()
             }
+        };
+
+        if self.sidebar_resize_start.is_some() {
+            div()
+                .relative()
+                .size_full()
+                .child(root)
+                .child(
+                    div()
+                        .id("sidebar-resize-overlay")
+                        .absolute()
+                        .inset_0()
+                        .cursor(CursorStyle::ResizeLeftRight)
+                        .on_mouse_move(cx.listener(Self::on_sidebar_resize_move))
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| this.finish_sidebar_resize(cx)),
+                        )
+                        .on_mouse_up_out(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| this.finish_sidebar_resize(cx)),
+                        ),
+                )
+                .into_any_element()
+        } else {
+            root
         }
     }
 }
@@ -3311,6 +3608,17 @@ fn resized_rect(
         y: y0,
         w: (x1 - x0).max(0.0),
         h: (y1 - y0).max(0.0),
+    }
+}
+
+fn moved_rect(original: NormRect, delta: NormPoint) -> NormRect {
+    let max_x = (1.0 - original.w).max(0.0);
+    let max_y = (1.0 - original.h).max(0.0);
+    NormRect {
+        x: (original.x + delta.x).clamp(0.0, max_x),
+        y: (original.y + delta.y).clamp(0.0, max_y),
+        w: original.w,
+        h: original.h,
     }
 }
 
@@ -3665,5 +3973,34 @@ mod tests {
         );
         assert!((collapsed.w - 0.01).abs() < 1e-6);
         assert!((collapsed.h - 0.01).abs() < 1e-6);
+    }
+
+    #[test]
+    fn moving_a_rect_keeps_it_inside_the_page() {
+        let rect = moved_rect(
+            NormRect {
+                x: 0.2,
+                y: 0.3,
+                w: 0.3,
+                h: 0.2,
+            },
+            NormPoint { x: 0.1, y: 0.1 },
+        );
+        assert!((rect.x - 0.3).abs() < 1e-6);
+        assert!((rect.y - 0.4).abs() < 1e-6);
+
+        let clamped = moved_rect(
+            NormRect {
+                x: 0.2,
+                y: 0.3,
+                w: 0.3,
+                h: 0.2,
+            },
+            NormPoint { x: 5.0, y: -5.0 },
+        );
+        assert!((clamped.x - 0.7).abs() < 1e-6);
+        assert!(clamped.y.abs() < 1e-6);
+        assert!((clamped.w - 0.3).abs() < 1e-6);
+        assert!((clamped.h - 0.2).abs() < 1e-6);
     }
 }

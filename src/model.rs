@@ -122,8 +122,8 @@ impl Transform {
     }
 }
 
-/// A named destination for crops. All crops assigned to a buffer share its
-/// rotation and tilt settings.
+/// A named destination for crops. Older projects stored a shared output
+/// orientation here; new projects keep the orientation on each selection.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BufferSection {
     pub name: String,
@@ -147,6 +147,7 @@ pub struct Crop {
     pub page: usize,
     pub rect: NormRect,
     pub buffer: usize,
+    pub transform: Transform,
     /// A low-resolution crop kept in memory so buffer thumbnails can be
     /// regenerated when rotation/tilt changes.
     pub thumb_source: Option<Arc<RgbaImage>>,

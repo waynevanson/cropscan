@@ -10,17 +10,20 @@ straightening.
 
 - Keeps a **project** on disk with any number of imported PDFs.
 - Lets you drag any number of rectangular crops on any page of any PDF.
-- Lets you resize any crop by dragging its corner or edge handles.
+- Lets you move any crop by dragging inside it, and resize it by dragging its
+  corner or edge handles.
 - Finishes a crop when the mouse is released over the page background, even
-  outside the printed page.
+  outside the printed page. Out-of-bounds drags show a grey selection; an
+  out-of-bounds resize returns the crop to its previous area.
 - Refuses overlapping crops on the same page.
 - Assigns every crop to a **buffer section**.
 - Groups the project, PDF files, and buffer selections into collapsible
-  accordions, with independent scrolling for the PDF and buffer lists.
+  accordions, with independent scrolling for the PDF and buffer lists and a
+  draggable sidebar divider.
 - Opens a dedicated buffer page from each buffer that shows all of its
   selections as transformed thumbnails.
-- Each buffer section has its own 90-degree rotation (`Rotate -90` / `Rotate +90`)
-  and tilt/straighten adjustment (in 0.5-degree steps).
+- Keeps output orientation per selection: each crop has its own 90-degree
+  rotation and tilt/straighten adjustment (in 0.5-degree steps).
 - Shows live thumbnails of the transformed crops in each buffer, including
   selections restored from a saved project.
 - Saves every selection as a high-resolution PNG in one output directory.
@@ -87,12 +90,11 @@ document id, so importing several files with the same name is safe.
 1. Import one or more PDFs with **Import PDF...**. Switch between them in the
    **PDF FILES** accordion.
 2. Draw a crop by dragging on the page. It is added to the currently selected
-   buffer. Drag the handles on an existing crop to resize it. Releasing over the
-   background around the page finishes the crop.
-3. Add or select a buffer in the **Buffer selections** accordion. Rotate and tilt
-   controls there apply to every crop in that buffer.
-4. Press **Open** on a buffer to open its buffer page and review every transformed
-   selection in that buffer.
+   buffer. Drag inside a crop to move it, or drag its handles to resize it.
+   Releasing over the background around the page finishes the crop.
+3. Add or select a buffer in the **Buffer selections** accordion.
+4. Press **Open** on a buffer to open its buffer page, review every transformed
+   selection, and set the output rotation and tilt for each selection.
 5. Choose an output directory (defaults to `~/Pictures/CropScan`), then press
    **Save images**.
 
