@@ -2,6 +2,7 @@ mod app;
 mod model;
 mod pdf;
 mod project;
+mod window_state;
 
 use std::path::PathBuf;
 
@@ -31,11 +32,12 @@ fn main() {
         ]);
         cx.on_action(|_: &Quit, cx| cx.quit());
 
-        let bounds = Bounds::centered(None, size(px(1360.0), px(900.0)), cx);
+        let default_bounds = Bounds::centered(None, size(px(1360.0), px(900.0)), cx);
+        let bounds = window_state::load().unwrap_or(WindowBounds::Windowed(default_bounds));
         let handle = cx
             .open_window(
                 WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_bounds: Some(bounds),
                     titlebar: Some(TitlebarOptions {
                         title: Some("CropScan".into()),
                         appears_transparent: false,

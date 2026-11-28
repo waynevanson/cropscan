@@ -18,8 +18,11 @@ straightening.
   selections restored from a saved project.
 - Saves every selection as a high-resolution PNG in one output directory.
   Scans are rendered at **300 DPI** for export, matching the reference PDFs.
-- Follows the operating system's light/dark appearance and uses a normal,
-  resizable, movable desktop window.
+- Follows the operating system's light/dark appearance.
+- Behaves like a normal desktop window: movable, resizable, minimizable, with
+  native decorations where the desktop provides them and a custom titlebar plus
+  resize edges when it requests client-side decorations. Window size and
+  position are remembered between launches.
 
 ## Development environment
 

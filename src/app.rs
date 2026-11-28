@@ -4,14 +4,16 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
+    time::Duration,
 };
 
 use anyhow::{Context as _, Result, bail};
 use gpui::{
-    AnyElement, BorderStyle, Bounds, Context, Corners, CursorStyle, Div, FontWeight, Hsla,
-    ImageSource, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
-    PathPromptOptions, Pixels, Point, Render, RenderImage, SharedString, Subscription, Window,
-    WindowAppearance, canvas, div, fill, img, outline, prelude::*, px, rgb,
+    AnyElement, BorderStyle, Bounds, Context, Corners, CursorStyle, Decorations, Div, FontWeight,
+    Hsla, ImageSource, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
+    PathPromptOptions, Pixels, Point, Render, RenderImage, ResizeEdge, SharedString, Stateful,
+    Subscription, Task, Window, WindowAppearance, WindowBounds, canvas, div, fill, img, outline,
+    prelude::*, px, rgb,
 };
 use image::RgbaImage;
 use smallvec::smallvec;
@@ -22,6 +24,7 @@ use crate::model::{
 };
 use crate::pdf::{self, PageBitmap};
 use crate::project::{self, ProjectDocumentSnapshot, ProjectSelection, ProjectSnapshot};
+use crate::window_state;
 
 const PREVIEW_SCALE: f32 = 1.6;
 /// PDF points are 1/72 inch; scans in the reference set are 300 DPI.
@@ -157,12 +160,35 @@ pub struct CropScanApp {
     saving_project: bool,
     status: String,
     last_title: Option<String>,
+    last_window_bounds: Option<WindowBounds>,
+    window_bounds_save_task: Option<Task<()>>,
     _appearance_subscription: Subscription,
+    _bounds_subscription: Subscription,
+    _activation_subscription: Subscription,
+    _release_subscription: Subscription,
 }
 
 impl CropScanApp {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let appearance_subscription = cx.observe_window_appearance(window, |_, _, cx| cx.notify());
+        let bounds_subscription = cx.observe_window_bounds(window, |this, window, cx| {
+            this.remember_window_bounds(window, cx)
+        });
+        let activation_subscription = cx.observe_window_activation(window, |_, _, cx| cx.notify());
+        let last_window_bounds = Some(window.window_bounds());
+        window.on_window_should_close(cx, |window, _| {
+            if let Err(err) = window_state::save(window.window_bounds()) {
+                log::warn!("failed to save window state: {err:#}");
+            }
+            true
+        });
+        let release_subscription = cx.on_release(|this, _| {
+            if let Some(bounds) = this.last_window_bounds
+                && let Err(err) = window_state::save(bounds)
+            {
+                log::warn!("failed to save window state: {err:#}");
+            }
+        });
 
         Self {
             project_dir: None,
@@ -189,8 +215,30 @@ impl CropScanApp {
             saving_project: false,
             status: "Open or create a project, then import one or more scanned PDFs.".into(),
             last_title: None,
+            last_window_bounds,
+            window_bounds_save_task: None,
             _appearance_subscription: appearance_subscription,
+            _bounds_subscription: bounds_subscription,
+            _activation_subscription: activation_subscription,
+            _release_subscription: release_subscription,
         }
+    }
+
+    fn remember_window_bounds(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let bounds = window.window_bounds();
+        self.last_window_bounds = Some(bounds);
+        self.window_bounds_save_task = Some(cx.spawn(async move |_this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(350))
+                .await;
+            cx.background_executor()
+                .spawn(async move {
+                    if let Err(err) = window_state::save(bounds) {
+                        log::warn!("failed to save window state: {err:#}");
+                    }
+                })
+                .await;
+        }));
     }
 
     // ---------------------------------------------------------------------
@@ -1401,6 +1449,87 @@ impl CropScanApp {
     // UI
     // ---------------------------------------------------------------------
 
+    fn render_client_titlebar(&self, window: &Window, theme: &Theme) -> Div {
+        let controls = window.window_controls();
+        let active = window.is_window_active();
+        let maximized = matches!(
+            window.window_decorations(),
+            Decorations::Client { tiling } if tiling.is_tiled()
+        );
+        let title_color = if active { theme.text } else { theme.muted };
+
+        let mut drag_area = div()
+            .id("titlebar-drag")
+            .flex()
+            .items_center()
+            .gap_2()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .on_mouse_down(MouseButton::Left, |event, window, _| {
+                if event.click_count == 2 {
+                    window.zoom_window();
+                } else {
+                    window.start_window_move();
+                }
+            });
+        if controls.window_menu {
+            drag_area = drag_area.on_mouse_down(MouseButton::Right, |event, window, _| {
+                window.show_window_menu(event.position);
+            });
+        }
+        drag_area = drag_area
+            .child(div().w(px(9.0)).h(px(9.0)).rounded_full().bg(theme.accent))
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(title_color)
+                    .truncate()
+                    .child(self.window_title()),
+            );
+
+        let mut window_buttons = Vec::new();
+        if controls.minimize {
+            window_buttons.push(
+                window_control_button("window-minimize", "−", false, theme)
+                    .on_click(|_, window, _| window.minimize_window())
+                    .into_any_element(),
+            );
+        }
+        if controls.maximize {
+            let label = if maximized { "❐" } else { "□" };
+            window_buttons.push(
+                window_control_button("window-maximize", label, false, theme)
+                    .on_click(|_, window, _| window.zoom_window())
+                    .into_any_element(),
+            );
+        }
+        window_buttons.push(
+            window_control_button("window-close", "×", true, theme)
+                .on_click(|_, _, cx| cx.quit())
+                .into_any_element(),
+        );
+
+        div()
+            .h(px(36.0))
+            .w_full()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .bg(if active {
+                theme.panel_bg
+            } else {
+                theme.sidebar_bg
+            })
+            .border_b_1()
+            .border_color(theme.border)
+            .child(drag_area)
+            .children(window_buttons)
+    }
+
     fn render_sidebar(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let mut content = div().flex().flex_col().gap_4().p_4().text_color(theme.text);
 
@@ -2364,13 +2493,36 @@ impl Render for CropScanApp {
 
         let sidebar = self.render_sidebar(&theme, cx);
         let main = self.render_main(&theme, cx);
-        div()
-            .size_full()
+        let body = div()
+            .flex_1()
+            .min_h_0()
             .flex()
             .flex_row()
-            .bg(theme.page_bg)
             .child(sidebar)
-            .child(main)
+            .child(main);
+
+        match window.window_decorations() {
+            Decorations::Server => div()
+                .size_full()
+                .flex()
+                .flex_row()
+                .bg(theme.page_bg)
+                .child(body)
+                .into_any_element(),
+            Decorations::Client { .. } => {
+                let titlebar = self.render_client_titlebar(window, &theme);
+                div()
+                    .relative()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .bg(theme.page_bg)
+                    .child(titlebar)
+                    .child(body)
+                    .children(client_resize_handles())
+                    .into_any_element()
+            }
+        }
     }
 }
 
@@ -2419,6 +2571,105 @@ fn action_button(label: impl Into<SharedString>, enabled: bool, theme: &Theme) -
     } else {
         button.opacity(0.4)
     }
+}
+
+fn window_control_button(
+    id: &'static str,
+    label: &'static str,
+    close: bool,
+    theme: &Theme,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(px(34.0))
+        .h(px(26.0))
+        .rounded_md()
+        .text_sm()
+        .text_color(theme.muted)
+        .cursor_pointer()
+        .hover(move |style| {
+            if close {
+                style.bg(color(0xdc2626)).text_color(gpui::white())
+            } else {
+                style.bg(theme.hover).text_color(theme.text)
+            }
+        })
+        .child(label)
+}
+
+fn client_resize_handles() -> Vec<AnyElement> {
+    let edge = px(6.0);
+    let corner = px(12.0);
+
+    vec![
+        resize_handle(
+            "window-resize-top",
+            ResizeEdge::Top,
+            CursorStyle::ResizeUpDown,
+            div().top_0().left(corner).right(corner).h(edge),
+        ),
+        resize_handle(
+            "window-resize-bottom",
+            ResizeEdge::Bottom,
+            CursorStyle::ResizeUpDown,
+            div().bottom_0().left(corner).right(corner).h(edge),
+        ),
+        resize_handle(
+            "window-resize-left",
+            ResizeEdge::Left,
+            CursorStyle::ResizeLeftRight,
+            div().left_0().top(corner).bottom(corner).w(edge),
+        ),
+        resize_handle(
+            "window-resize-right",
+            ResizeEdge::Right,
+            CursorStyle::ResizeLeftRight,
+            div().right_0().top(corner).bottom(corner).w(edge),
+        ),
+        resize_handle(
+            "window-resize-top-left",
+            ResizeEdge::TopLeft,
+            CursorStyle::ResizeUpLeftDownRight,
+            div().top_0().left_0().w(corner).h(corner),
+        ),
+        resize_handle(
+            "window-resize-top-right",
+            ResizeEdge::TopRight,
+            CursorStyle::ResizeUpRightDownLeft,
+            div().top_0().right_0().w(corner).h(corner),
+        ),
+        resize_handle(
+            "window-resize-bottom-left",
+            ResizeEdge::BottomLeft,
+            CursorStyle::ResizeUpRightDownLeft,
+            div().bottom_0().left_0().w(corner).h(corner),
+        ),
+        resize_handle(
+            "window-resize-bottom-right",
+            ResizeEdge::BottomRight,
+            CursorStyle::ResizeUpLeftDownRight,
+            div().bottom_0().right_0().w(corner).h(corner),
+        ),
+    ]
+}
+
+fn resize_handle(
+    id: &'static str,
+    edge: ResizeEdge,
+    cursor: CursorStyle,
+    element: Div,
+) -> AnyElement {
+    element
+        .id(id)
+        .absolute()
+        .cursor(cursor)
+        .on_mouse_down(MouseButton::Left, move |_, window, _| {
+            window.start_window_resize(edge)
+        })
+        .into_any_element()
 }
 
 fn buffer_color(index: usize) -> Hsla {
