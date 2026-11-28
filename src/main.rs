@@ -1,24 +1,34 @@
 mod app;
 mod model;
 mod pdf;
+mod project;
 
 use std::path::PathBuf;
 
 use app::CropScanApp;
 use gpui::{
-    App, AppContext as _, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions,
-    actions, px, size,
+    App, AppContext as _, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowDecorations,
+    WindowOptions, actions, px, size,
 };
 use gpui_platform::application;
 
-actions!(cropscan, [Quit]);
+actions!(
+    cropscan,
+    [Quit, SaveProject, SaveProjectAs, OpenProject, ImportPdf]
+);
 
 fn main() {
     env_logger::init();
-    let initial_pdf = std::env::args_os().nth(1).map(PathBuf::from);
+    let initial_path = std::env::args_os().nth(1).map(PathBuf::from);
 
     application().run(move |cx: &mut App| {
-        cx.bind_keys([KeyBinding::new("ctrl-q", Quit, None)]);
+        cx.bind_keys([
+            KeyBinding::new("ctrl-q", Quit, None),
+            KeyBinding::new("ctrl-s", SaveProject, None),
+            KeyBinding::new("ctrl-shift-s", SaveProjectAs, None),
+            KeyBinding::new("ctrl-o", OpenProject, None),
+            KeyBinding::new("ctrl-i", ImportPdf, None),
+        ]);
         cx.on_action(|_: &Quit, cx| cx.quit());
 
         let bounds = Bounds::centered(None, size(px(1360.0), px(900.0)), cx);
@@ -28,14 +38,47 @@ fn main() {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     titlebar: Some(TitlebarOptions {
                         title: Some("CropScan".into()),
-                        ..Default::default()
+                        appears_transparent: false,
+                        traffic_light_position: None,
                     }),
+                    is_movable: true,
+                    is_resizable: true,
+                    is_minimizable: true,
+                    window_min_size: Some(size(px(900.0), px(600.0))),
+                    window_decorations: Some(WindowDecorations::Server),
+                    app_id: Some("cropscan".into()),
                     ..Default::default()
                 },
-                |_window, cx| {
-                    let app = cx.new(CropScanApp::new);
-                    if let Some(path) = initial_pdf.clone() {
-                        app.update(cx, |app, cx| app.open_pdf_path(path, cx));
+                |window, cx| {
+                    let app = cx.new(|cx| CropScanApp::new(window, cx));
+                    let weak = app.downgrade();
+
+                    let save_app = weak.clone();
+                    cx.on_action(move |_: &SaveProject, cx| {
+                        save_app.update(cx, |app, cx| app.save_project(cx)).ok();
+                    });
+
+                    let save_as_app = weak.clone();
+                    cx.on_action(move |_: &SaveProjectAs, cx| {
+                        save_as_app
+                            .update(cx, |app, cx| app.pick_save_project_as(cx))
+                            .ok();
+                    });
+
+                    let open_app = weak.clone();
+                    cx.on_action(move |_: &OpenProject, cx| {
+                        open_app
+                            .update(cx, |app, cx| app.pick_open_project(cx))
+                            .ok();
+                    });
+
+                    let import_app = weak;
+                    cx.on_action(move |_: &ImportPdf, cx| {
+                        import_app.update(cx, |app, cx| app.pick_pdfs(cx)).ok();
+                    });
+
+                    if let Some(path) = initial_path.clone() {
+                        app.update(cx, |app, cx| app.open_any_path(path, cx));
                     }
                     app
                 },

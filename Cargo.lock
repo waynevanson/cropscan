@@ -1039,6 +1039,8 @@ dependencies = [
  "image",
  "imageproc",
  "log",
+ "serde",
+ "serde_json",
  "smallvec",
 ]
 

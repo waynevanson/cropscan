@@ -8,15 +8,18 @@ straightening.
 
 ## What it does
 
-- Opens scanned PDFs, including pages that contain several photos/collages.
-- Lets you drag any number of rectangular crops on each page.
+- Keeps a **project** on disk with any number of imported PDFs.
+- Lets you drag any number of rectangular crops on any page of any PDF.
 - Refuses overlapping crops on the same page.
 - Assigns every crop to a **buffer section**.
 - Each buffer section has its own 90-degree rotation (`Rotate -90` / `Rotate +90`)
   and tilt/straighten adjustment (in 0.5-degree steps).
-- Shows live thumbnails of the transformed crops in each buffer.
+- Shows live thumbnails of the transformed crops in each buffer, including
+  selections restored from a saved project.
 - Saves every selection as a high-resolution PNG in one output directory.
   Scans are rendered at **300 DPI** for export, matching the reference PDFs.
+- Follows the operating system's light/dark appearance and uses a normal,
+  resizable, movable desktop window.
 
 ## Development environment
 
@@ -37,28 +40,62 @@ libraries on `LD_LIBRARY_PATH`, which GPUI and wgpu load at runtime.
 
 ```sh
 cargo run --release -- ~/Pictures/p3.pdf
+cargo run --release -- ~/Documents/MyScanProject
 ```
 
-The PDF argument is optional; you can also use **Open PDF...** in the app.
+The argument is optional. A PDF starts an unsaved project with that PDF
+imported; a folder opens the CropScan project inside it. You can also use the
+**Import PDF...** and **Open...** buttons in the app.
 
 Use `~` expansion in the shell, or pass an absolute path. The reference PDFs in
 `~/Pictures` are single-page or multi-page Simple Scan files with photos placed
 at arbitrary angles on a white page.
 
+## Projects
+
+A project is a folder with this layout:
+
+```text
+MyScanProject/
+  cropscan-project.json   manifest: imported PDFs, crops, buffers, transforms
+  pdfs/
+    0001.pdf              copies of every imported PDF
+    0002.pdf
+```
+
+Choose **Save** the first time to pick a project folder. After that, changes are
+written to the project automatically. **Save as...** copies the project to a new
+folder, including all of its PDFs. **Open...** loads a project folder and
+restores every PDF, crop, buffer selection, rotation, and tilt.
+
+Imported PDFs are copied into the project so reopening a project does not depend
+on the original files still being in the same place. PDFs are named by a stable
+document id, so importing several files with the same name is safe.
+
 ## Controls
 
-1. Draw a crop by dragging on the page. It is added to the currently selected
+1. Import one or more PDFs with **Import PDF...**. Switch between them in the
+   **PDF FILES** list.
+2. Draw a crop by dragging on the page. It is added to the currently selected
    buffer.
-2. Add or select a buffer on the left. Rotate and tilt controls there apply to
+3. Add or select a buffer on the left. Rotate and tilt controls there apply to
    every crop in that buffer.
-3. Review the transformed thumbnails under **Selections in buffer**.
-4. Choose an output directory (defaults to `~/Pictures/CropScan`), then press
-   **Save all**.
+4. Review the transformed thumbnails under **Selections in buffer**.
+5. Choose an output directory (defaults to `~/Pictures/CropScan`), then press
+   **Save images**.
+
+Keyboard shortcuts:
+
+- `Ctrl+S` save the project
+- `Ctrl+Shift+S` save the project to another folder
+- `Ctrl+O` open a project folder
+- `Ctrl+I` import PDFs
+- `Ctrl+Q` quit
 
 Output filenames look like:
 
 ```text
-buffer-1_page-001_crop-001.png
+p3-1_buffer-1_page-001_crop-001.png
 ```
 
 Existing files are never overwritten; a numeric suffix is added if needed.

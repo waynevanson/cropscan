@@ -4,6 +4,7 @@ use image::{Rgba, RgbaImage};
 use imageproc::geometric_transformations::{
     Border, Interpolation, rotate_about_center_no_crop, rotate90,
 };
+use serde::{Deserialize, Serialize};
 
 /// A point in page-normalised coordinates, where `(0, 0)` is the top-left and
 /// `(1, 1)` is the bottom-right of the rendered page.
@@ -14,7 +15,7 @@ pub struct NormPoint {
 }
 
 /// A rectangle in page-normalised coordinates.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct NormRect {
     pub x: f32,
     pub y: f32,
@@ -87,7 +88,7 @@ pub struct PixelRect {
 }
 
 /// The output orientation settings for a buffer.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Transform {
     /// Number of clockwise 90-degree turns.
     pub quarter_turns: u8,
@@ -123,7 +124,7 @@ impl Transform {
 
 /// A named destination for crops. All crops assigned to a buffer share its
 /// rotation and tilt settings.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BufferSection {
     pub name: String,
     pub transform: Transform,
@@ -142,6 +143,7 @@ impl BufferSection {
 #[derive(Clone, Debug)]
 pub struct Crop {
     pub id: u64,
+    pub document_id: u64,
     pub page: usize,
     pub rect: NormRect,
     pub buffer: usize,

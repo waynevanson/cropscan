@@ -6,12 +6,12 @@ use std::{
     sync::Arc,
 };
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, bail};
 use gpui::{
     AnyElement, BorderStyle, Bounds, Context, Corners, CursorStyle, Div, FontWeight, Hsla,
     ImageSource, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
-    PathPromptOptions, Pixels, Point, Render, RenderImage, SharedString, Window, canvas, div, fill,
-    img, outline, prelude::*, px, rgb,
+    PathPromptOptions, Pixels, Point, Render, RenderImage, SharedString, Subscription, Window,
+    WindowAppearance, canvas, div, fill, img, outline, prelude::*, px, rgb,
 };
 use image::RgbaImage;
 use smallvec::smallvec;
@@ -21,22 +21,24 @@ use crate::model::{
     downscale_to_fit,
 };
 use crate::pdf::{self, PageBitmap};
+use crate::project::{self, ProjectDocumentSnapshot, ProjectSelection, ProjectSnapshot};
 
 const PREVIEW_SCALE: f32 = 1.6;
 /// PDF points are 1/72 inch; scans in the reference set are 300 DPI.
 const SAVE_SCALE: f32 = 300.0 / 72.0;
 const THUMBNAIL_SIDE: u32 = 420;
 
-const SIDEBAR_BG: u32 = 0xf8fafc;
-const PANEL_BG: u32 = 0xffffff;
-const PAGE_BG: u32 = 0x0b1220;
-const TEXT: u32 = 0x0f172a;
-const MUTED: u32 = 0x64748b;
-const BORDER: u32 = 0xdfe5ec;
-const ACCENT: u32 = 0x2563eb;
 const BUFFER_COLORS: [u32; 8] = [
     0x2563eb, 0x059669, 0xd97706, 0xdc2626, 0x7c3aed, 0xdb2777, 0x0d9488, 0x65a30d,
 ];
+
+struct PdfDocument {
+    id: u64,
+    name: String,
+    source_path: Option<PathBuf>,
+    page_sizes: Vec<(f32, f32)>,
+    bytes: Arc<Vec<u8>>,
+}
 
 struct PagePreview {
     render: Arc<RenderImage>,
@@ -52,6 +54,8 @@ struct DragSelection {
 #[derive(Clone)]
 struct SaveJob {
     crop_id: u64,
+    document_id: u64,
+    document_name: String,
     page: usize,
     rect: NormRect,
     transform: Transform,
@@ -64,10 +68,75 @@ struct SaveReport {
     errors: Vec<String>,
 }
 
+#[derive(Clone, Copy)]
+struct Theme {
+    sidebar_bg: Hsla,
+    panel_bg: Hsla,
+    page_bg: Hsla,
+    text: Hsla,
+    muted: Hsla,
+    border: Hsla,
+    accent: Hsla,
+    hover: Hsla,
+    disabled_bg: Hsla,
+    subtle_bg: Hsla,
+    viewer_text: Hsla,
+    viewer_muted: Hsla,
+    error: Hsla,
+}
+
+impl Theme {
+    fn from_appearance(appearance: WindowAppearance) -> Self {
+        let dark = matches!(
+            appearance,
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        );
+
+        if dark {
+            Self {
+                sidebar_bg: color(0x0f172a),
+                panel_bg: color(0x1e293b),
+                page_bg: color(0x020617),
+                text: color(0xe2e8f0),
+                muted: color(0x94a3b8),
+                border: color(0x334155),
+                accent: color(0x3b82f6),
+                hover: color(0x334155),
+                disabled_bg: color(0x1e293b),
+                subtle_bg: color(0x334155),
+                viewer_text: color(0xf8fafc),
+                viewer_muted: color(0x94a3b8),
+                error: color(0xfca5a5),
+            }
+        } else {
+            Self {
+                sidebar_bg: color(0xf8fafc),
+                panel_bg: color(0xffffff),
+                page_bg: color(0xe2e8f0),
+                text: color(0x0f172a),
+                muted: color(0x64748b),
+                border: color(0xdfe5ec),
+                accent: color(0x2563eb),
+                hover: color(0xf1f5f9),
+                disabled_bg: color(0xe2e8f0),
+                subtle_bg: color(0xf1f5f9),
+                viewer_text: color(0x0f172a),
+                viewer_muted: color(0x475569),
+                error: color(0xb91c1c),
+            }
+        }
+    }
+}
+
 pub struct CropScanApp {
-    pdf_path: Option<PathBuf>,
-    pdf_bytes: Option<Arc<Vec<u8>>>,
-    page_sizes: Vec<(f32, f32)>,
+    project_dir: Option<PathBuf>,
+    dirty: bool,
+    revision: u64,
+    project_generation: u64,
+
+    documents: Vec<PdfDocument>,
+    current_document_id: Option<u64>,
+    next_document_id: u64,
     current_page: usize,
     page_generation: u64,
     page_loading: bool,
@@ -85,15 +154,24 @@ pub struct CropScanApp {
 
     save_dir: Option<PathBuf>,
     busy: bool,
+    saving_project: bool,
     status: String,
+    last_title: Option<String>,
+    _appearance_subscription: Subscription,
 }
 
 impl CropScanApp {
-    pub fn new(_cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let appearance_subscription = cx.observe_window_appearance(window, |_, _, cx| cx.notify());
+
         Self {
-            pdf_path: None,
-            pdf_bytes: None,
-            page_sizes: Vec::new(),
+            project_dir: None,
+            dirty: false,
+            revision: 0,
+            project_generation: 0,
+            documents: Vec::new(),
+            current_document_id: None,
+            next_document_id: 1,
             current_page: 0,
             page_generation: 0,
             page_loading: false,
@@ -108,7 +186,371 @@ impl CropScanApp {
             canvas_bounds: Rc::new(RefCell::new(None)),
             save_dir: default_output_dir(),
             busy: false,
-            status: "Open a scanned PDF, then drag boxes around the photos.".into(),
+            saving_project: false,
+            status: "Open or create a project, then import one or more scanned PDFs.".into(),
+            last_title: None,
+            _appearance_subscription: appearance_subscription,
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Projects
+    // ---------------------------------------------------------------------
+
+    pub fn open_any_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if path.is_dir()
+            || path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name == project::PROJECT_FILE_NAME)
+        {
+            self.open_project_path(path, cx);
+        } else if path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
+        {
+            self.import_pdf_paths(vec![path], cx);
+        } else {
+            self.status = format!(
+                "{} is not a PDF or a CropScan project folder.",
+                path.display()
+            );
+            cx.notify();
+        }
+    }
+
+    pub fn save_project(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            self.status = "Please wait for the current operation to finish.".into();
+            cx.notify();
+            return;
+        }
+
+        let Some(dir) = self.project_dir.clone() else {
+            self.pick_save_project_folder(cx);
+            return;
+        };
+        self.save_project_to(dir, cx);
+    }
+
+    pub fn pick_save_project_as(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            self.status = "Please wait for the current operation to finish.".into();
+            cx.notify();
+            return;
+        }
+        self.pick_save_project_folder(cx);
+    }
+
+    pub fn pick_open_project(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            self.status = "Please wait for the current operation to finish.".into();
+            cx.notify();
+            return;
+        }
+
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(SharedString::from("Open a CropScan project folder")),
+        });
+
+        cx.spawn(async move |this, cx| match receiver.await {
+            Ok(Ok(Some(paths))) => {
+                if let Some(path) = paths.into_iter().next() {
+                    this.update(cx, |this, cx| this.open_project_path(path, cx))
+                        .ok();
+                }
+            }
+            Ok(Ok(None)) => {}
+            Ok(Err(err)) => {
+                this.update(cx, |this, cx| {
+                    this.status = format!("Could not open the folder picker: {err}");
+                    cx.notify();
+                })
+                .ok();
+            }
+            Err(_) => {}
+        })
+        .detach();
+    }
+
+    fn pick_save_project_folder(&mut self, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(SharedString::from("Choose a folder for this project")),
+        });
+
+        cx.spawn(async move |this, cx| match receiver.await {
+            Ok(Ok(Some(paths))) => {
+                if let Some(path) = paths.into_iter().next() {
+                    this.update(cx, |this, cx| this.save_project_to(path, cx))
+                        .ok();
+                }
+            }
+            Ok(Ok(None)) => {}
+            Ok(Err(err)) => {
+                this.update(cx, |this, cx| {
+                    this.status = format!("Could not open the folder picker: {err}");
+                    cx.notify();
+                })
+                .ok();
+            }
+            Err(_) => {}
+        })
+        .detach();
+    }
+
+    fn save_project_to(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        if self.busy {
+            self.status = "Please wait for the current operation to finish.".into();
+            cx.notify();
+            return;
+        }
+
+        let snapshot = self.project_snapshot();
+        let copy_pdfs = self.project_dir.as_deref() != Some(dir.as_path());
+        let revision = self.revision;
+        self.busy = true;
+        self.saving_project = true;
+        self.status = format!("Saving the project to {}...", dir.display());
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let dir_for_save = dir.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move { project::save(&dir_for_save, &snapshot, copy_pdfs) })
+                .await;
+
+            this.update(cx, |this, cx| {
+                this.busy = false;
+                this.saving_project = false;
+                match result {
+                    Ok(()) => {
+                        this.project_dir = Some(dir);
+                        if this.revision == revision {
+                            this.dirty = false;
+                            this.status = format!(
+                                "Saved the project to {}.",
+                                this.project_dir
+                                    .as_ref()
+                                    .map(|path| path.display().to_string())
+                                    .unwrap_or_else(|| "the project folder".into())
+                            );
+                        } else if let Err(err) = this.persist_project() {
+                            this.status = format!("Could not save the project: {err:#}");
+                        } else {
+                            this.status = format!(
+                                "Saved the project to {}.",
+                                this.project_dir
+                                    .as_ref()
+                                    .map(|path| path.display().to_string())
+                                    .unwrap_or_else(|| "the project folder".into())
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        this.status = format!("Could not save the project: {err:#}");
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn open_project_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.busy {
+            self.status = "Please wait for the current operation to finish.".into();
+            cx.notify();
+            return;
+        }
+
+        let dir = if path.is_dir() {
+            path
+        } else {
+            path.parent()
+                .unwrap_or_else(|| Path::new("."))
+                .to_path_buf()
+        };
+
+        self.project_generation += 1;
+        let generation = self.project_generation;
+        self.busy = true;
+        self.status = format!("Opening project {}...", dir.display());
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let dir_for_load = dir.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move { project::load(&dir_for_load) })
+                .await;
+
+            this.update(cx, |this, cx| {
+                if this.project_generation != generation {
+                    return;
+                }
+                this.busy = false;
+                match result {
+                    Ok(loaded) => this.install_loaded_project(loaded, cx),
+                    Err(err) => {
+                        this.status = format!("Could not open the project: {err:#}");
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn install_loaded_project(&mut self, loaded: project::LoadedProject, cx: &mut Context<Self>) {
+        let selected_document_id = loaded
+            .selected_document_id
+            .filter(|id| loaded.documents.iter().any(|document| document.id == *id))
+            .or_else(|| loaded.documents.first().map(|document| document.id));
+
+        self.documents = loaded
+            .documents
+            .into_iter()
+            .map(|document| PdfDocument {
+                id: document.id,
+                name: document.name,
+                source_path: document.source_path,
+                page_sizes: document.page_sizes,
+                bytes: document.bytes,
+            })
+            .collect();
+        self.current_document_id = selected_document_id;
+        self.next_document_id = loaded.next_document_id;
+        self.buffers = loaded.buffers;
+        self.selected_buffer = loaded.selected_buffer.min(self.buffers.len() - 1);
+        self.next_crop_id = loaded.next_selection_id;
+        self.crops = loaded
+            .selections
+            .into_iter()
+            .map(|selection| Crop {
+                id: selection.id,
+                document_id: selection.document_id,
+                page: selection.page,
+                rect: selection.rect,
+                buffer: selection.buffer,
+                thumb_source: None,
+            })
+            .collect();
+        self.thumbnails.clear();
+
+        self.current_page = self
+            .active_page_count()
+            .map(|page_count| loaded.current_page.min(page_count - 1))
+            .unwrap_or(0);
+        self.project_dir = Some(loaded.dir.clone());
+        self.dirty = false;
+        self.page_generation += 1;
+        self.page_preview = None;
+        self.page_error = None;
+        self.page_loading = false;
+        self.pending_drag = None;
+        self.save_dir = loaded.output_dir.or_else(default_output_dir);
+
+        let project_name = loaded
+            .dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("project")
+            .to_string();
+        self.status = if self.documents.is_empty() {
+            format!("Opened project {project_name}. Import a scanned PDF to begin.")
+        } else {
+            format!(
+                "Opened project {project_name} with {} PDF(s) and {} selection(s).",
+                self.documents.len(),
+                self.crops.len()
+            )
+        };
+
+        if self.active_document().is_some() {
+            self.render_current_page(cx);
+        }
+        self.hydrate_missing_thumbnails(cx);
+        cx.notify();
+    }
+
+    fn project_snapshot(&self) -> ProjectSnapshot {
+        ProjectSnapshot {
+            documents: self
+                .documents
+                .iter()
+                .map(|document| ProjectDocumentSnapshot {
+                    id: document.id,
+                    name: document.name.clone(),
+                    source_path: document.source_path.clone(),
+                    bytes: document.bytes.clone(),
+                    page_sizes: document.page_sizes.clone(),
+                })
+                .collect(),
+            buffers: self.buffers.clone(),
+            selections: self
+                .crops
+                .iter()
+                .map(|crop| ProjectSelection {
+                    id: crop.id,
+                    document_id: crop.document_id,
+                    page: crop.page,
+                    rect: crop.rect,
+                    buffer: crop.buffer,
+                })
+                .collect(),
+            next_selection_id: self.next_crop_id,
+            next_document_id: self.next_document_id,
+            selected_document_id: self.current_document_id,
+            selected_buffer: self.selected_buffer,
+            current_page: self.current_page,
+            output_dir: self.save_dir.clone(),
+        }
+    }
+
+    fn persist_project(&mut self) -> Result<()> {
+        let Some(dir) = self.project_dir.clone() else {
+            bail!("choose a project folder first");
+        };
+        let snapshot = self.project_snapshot();
+        project::save(&dir, &snapshot, false)?;
+        self.dirty = false;
+        Ok(())
+    }
+
+    fn mark_dirty(&mut self, cx: &mut Context<Self>) {
+        self.dirty = true;
+        self.revision = self.revision.wrapping_add(1);
+        if !self.saving_project
+            && self.project_dir.is_some()
+            && let Err(err) = self.persist_project()
+        {
+            self.status = format!("Could not save the project: {err:#}");
+            log::warn!("failed to auto-save project: {err:#}");
+        }
+        cx.notify();
+    }
+
+    fn window_title(&self) -> String {
+        let name = self
+            .project_dir
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .and_then(|name| name.to_str())
+            .unwrap_or("Unsaved project");
+        if self.dirty {
+            format!("CropScan - {name} (unsaved)")
+        } else {
+            format!("CropScan - {name}")
         }
     }
 
@@ -116,66 +558,232 @@ impl CropScanApp {
     // Documents and pages
     // ---------------------------------------------------------------------
 
-    pub fn open_pdf_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    pub fn pick_pdfs(&mut self, cx: &mut Context<Self>) {
         if self.busy {
-            self.status = "Please wait for the current save to finish.".into();
+            self.status = "Please wait for the current operation to finish.".into();
             cx.notify();
             return;
         }
 
-        let bytes = match std::fs::read(&path) {
-            Ok(bytes) => Arc::new(bytes),
-            Err(err) => {
-                self.status = format!("Could not read {}: {err}", path.display());
-                cx.notify();
-                return;
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some(SharedString::from("Import one or more scanned PDFs")),
+        });
+
+        cx.spawn(async move |this, cx| match receiver.await {
+            Ok(Ok(Some(paths))) => {
+                this.update(cx, |this, cx| this.import_pdf_paths(paths, cx))
+                    .ok();
             }
+            Ok(Ok(None)) => {}
+            Ok(Err(err)) => {
+                this.update(cx, |this, cx| {
+                    this.status = format!("Could not open the file picker: {err}");
+                    cx.notify();
+                })
+                .ok();
+            }
+            Err(_) => {}
+        })
+        .detach();
+    }
+
+    fn import_pdf_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if self.busy {
+            self.status = "Please wait for the current operation to finish.".into();
+            cx.notify();
+            return;
+        }
+        if paths.is_empty() {
+            return;
+        }
+
+        let mut imported_names = Vec::new();
+        let mut errors = Vec::new();
+        let mut last_imported = None;
+
+        for path in paths {
+            let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
+            let already_imported = self.documents.iter().any(|document| {
+                document
+                    .source_path
+                    .as_ref()
+                    .map(|source| source.canonicalize().unwrap_or_else(|_| source.clone()))
+                    .is_some_and(|source| source == canonical)
+            });
+            if already_imported {
+                errors.push(format!("{} is already imported", path.display()));
+                continue;
+            }
+
+            let bytes = match std::fs::read(&path) {
+                Ok(bytes) => Arc::new(bytes),
+                Err(err) => {
+                    errors.push(format!("could not read {}: {err}", path.display()));
+                    continue;
+                }
+            };
+
+            let page_sizes = match pdf::inspect(&bytes) {
+                Ok(page_sizes) => page_sizes,
+                Err(err) => {
+                    errors.push(format!("could not open {}: {err:#}", path.display()));
+                    continue;
+                }
+            };
+
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("Document.pdf")
+                .to_string();
+            let id = self.next_document_id;
+            self.next_document_id += 1;
+            self.documents.push(PdfDocument {
+                id,
+                name: name.clone(),
+                source_path: Some(path),
+                page_sizes,
+                bytes,
+            });
+            imported_names.push(name);
+            last_imported = Some(id);
+        }
+
+        if let Some(document_id) = last_imported {
+            self.current_document_id = Some(document_id);
+            self.current_page = 0;
+            self.render_current_page(cx);
+        }
+
+        if imported_names.is_empty() {
+            self.status = if errors.is_empty() {
+                "No PDFs were imported.".into()
+            } else {
+                format!("Could not import any PDFs.{}", format_errors(&errors))
+            };
+            cx.notify();
+            return;
+        }
+
+        if errors.is_empty() {
+            self.status = if imported_names.len() == 1 {
+                format!("Imported {}.", imported_names[0])
+            } else {
+                format!("Imported {} PDFs.", imported_names.len())
+            };
+        } else {
+            self.status = format!(
+                "Imported {} PDF(s); {} failed.{}",
+                imported_names.len(),
+                errors.len(),
+                format_errors(&errors)
+            );
+        }
+        self.mark_dirty(cx);
+    }
+
+    fn remove_document(&mut self, document_id: u64, cx: &mut Context<Self>) {
+        if self.busy {
+            self.status = "Please wait for the current operation to finish.".into();
+            cx.notify();
+            return;
+        }
+
+        let Some(index) = self
+            .documents
+            .iter()
+            .position(|document| document.id == document_id)
+        else {
+            return;
         };
+        let was_current = self.current_document_id == Some(document_id);
+        let removed_name = self.documents.remove(index).name;
+        let removed_crops = self
+            .crops
+            .iter()
+            .filter(|crop| crop.document_id == document_id)
+            .map(|crop| crop.id)
+            .collect::<Vec<_>>();
+        self.crops.retain(|crop| crop.document_id != document_id);
+        self.thumbnails
+            .retain(|crop_id, _| !removed_crops.contains(crop_id));
 
-        match pdf::inspect(&bytes) {
-            Ok(page_sizes) => {
-                let name = path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or("PDF")
-                    .to_string();
-
-                self.pdf_path = Some(path);
-                self.pdf_bytes = Some(bytes);
-                self.page_sizes = page_sizes;
-                self.current_page = 0;
-                self.page_generation += 1;
-                self.page_preview = None;
-                self.page_error = None;
-                self.page_loading = false;
-                self.pending_drag = None;
-
-                self.buffers = vec![BufferSection::new(0)];
-                self.selected_buffer = 0;
-                self.crops.clear();
-                self.thumbnails.clear();
-                self.next_crop_id = 1;
-
-                self.status = format!(
-                    "Loaded {name} ({} page{}).",
-                    self.page_sizes.len(),
-                    if self.page_sizes.len() == 1 { "" } else { "s" }
-                );
+        if was_current {
+            self.current_document_id = self
+                .documents
+                .get(index.min(self.documents.len().saturating_sub(1)))
+                .map(|document| document.id);
+            self.current_page = 0;
+            if self.current_document_id.is_some() {
                 self.render_current_page(cx);
-            }
-            Err(err) => {
-                self.status = format!("Could not open {}: {err:#}", path.display());
-                cx.notify();
+            } else {
+                self.page_generation += 1;
+                self.page_loading = false;
+                self.page_error = None;
+                self.page_preview = None;
+                self.pending_drag = None;
             }
         }
+
+        self.status = format!(
+            "Removed {removed_name} and its {} selection(s).",
+            removed_crops.len()
+        );
+        self.mark_dirty(cx);
+    }
+
+    fn select_document(&mut self, document_id: u64, cx: &mut Context<Self>) {
+        if self.current_document_id == Some(document_id)
+            || !self
+                .documents
+                .iter()
+                .any(|document| document.id == document_id)
+        {
+            return;
+        }
+
+        self.current_document_id = Some(document_id);
+        self.current_page = 0;
+        self.render_current_page(cx);
+        self.mark_dirty(cx);
+    }
+
+    fn active_document(&self) -> Option<&PdfDocument> {
+        let id = self.current_document_id?;
+        self.documents.iter().find(|document| document.id == id)
+    }
+
+    fn active_page_count(&self) -> Option<usize> {
+        self.active_document()
+            .map(|document| document.page_sizes.len())
     }
 
     fn render_current_page(&mut self, cx: &mut Context<Self>) {
-        let Some(bytes) = self.pdf_bytes.clone() else {
+        let Some((document_id, page_count, bytes)) = self.active_document().map(|document| {
+            (
+                document.id,
+                document.page_sizes.len(),
+                document.bytes.clone(),
+            )
+        }) else {
+            self.page_generation += 1;
+            self.page_loading = false;
+            self.page_error = None;
+            self.page_preview = None;
+            self.pending_drag = None;
+            cx.notify();
             return;
         };
 
+        if self.current_page >= page_count {
+            self.current_page = 0;
+        }
+
         let page = self.current_page;
+
         self.page_generation += 1;
         let generation = self.page_generation;
         self.page_loading = true;
@@ -196,7 +804,9 @@ impl CropScanApp {
                 }
 
                 this.page_loading = false;
-                match rendered.and_then(|bitmap| this.install_page_preview(bitmap)) {
+                match rendered
+                    .and_then(|bitmap| this.install_page_preview(document_id, page, bitmap))
+                {
                     Ok(()) => {}
                     Err(err) => {
                         this.page_error = Some(format!("{err:#}"));
@@ -210,8 +820,14 @@ impl CropScanApp {
         .detach();
     }
 
-    fn install_page_preview(&mut self, bitmap: PageBitmap) -> Result<()> {
+    fn install_page_preview(
+        &mut self,
+        document_id: u64,
+        page: usize,
+        bitmap: PageBitmap,
+    ) -> Result<()> {
         let image = bitmap.to_rgba_image()?;
+        self.install_page_thumb_sources(document_id, page, &image);
         let render = render_image(image.clone());
         self.page_preview = Some(PagePreview {
             render,
@@ -220,61 +836,147 @@ impl CropScanApp {
         Ok(())
     }
 
-    fn previous_page(&mut self, cx: &mut Context<Self>) {
-        if self.current_page == 0 || self.page_sizes.is_empty() {
-            return;
-        }
-        self.current_page -= 1;
-        self.render_current_page(cx);
-    }
-
-    fn next_page(&mut self, cx: &mut Context<Self>) {
-        if self.page_sizes.is_empty() || self.current_page + 1 >= self.page_sizes.len() {
-            return;
-        }
-        self.current_page += 1;
-        self.render_current_page(cx);
-    }
-
-    fn go_to_page(&mut self, page: usize, cx: &mut Context<Self>) {
-        if page == self.current_page || page >= self.page_sizes.len() {
-            return;
-        }
-        self.current_page = page;
-        self.render_current_page(cx);
-    }
-
-    // ---------------------------------------------------------------------
-    // File pickers and saving
-    // ---------------------------------------------------------------------
-
-    fn pick_pdf(&mut self, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(SharedString::from("Open a scanned PDF")),
-        });
-
-        cx.spawn(async move |this, cx| match receiver.await {
-            Ok(Ok(Some(paths))) => {
-                if let Some(path) = paths.into_iter().next() {
-                    this.update(cx, |this, cx| this.open_pdf_path(path, cx))
-                        .ok();
-                }
+    fn install_page_thumb_sources(&mut self, document_id: u64, page: usize, image: &RgbaImage) {
+        let mut changed_buffers = Vec::new();
+        for crop in &mut self.crops {
+            if crop.document_id == document_id
+                && crop.page == page
+                && crop.thumb_source.is_none()
+                && let Some(region) = crop_normalized(image, crop.rect)
+            {
+                crop.thumb_source = Some(Arc::new(downscale_to_fit(region, THUMBNAIL_SIDE)));
+                changed_buffers.push(crop.buffer);
             }
-            Ok(Ok(None)) => {}
-            Ok(Err(err)) => {
+        }
+
+        changed_buffers.sort_unstable();
+        changed_buffers.dedup();
+        for buffer in changed_buffers {
+            self.rebuild_buffer_thumbnails(buffer);
+        }
+    }
+
+    fn page_needs_thumbnails(&self, document_id: u64, page: usize) -> bool {
+        self.crops.iter().any(|crop| {
+            crop.document_id == document_id && crop.page == page && crop.thumb_source.is_none()
+        })
+    }
+
+    fn hydrate_missing_thumbnails(&mut self, cx: &mut Context<Self>) {
+        let mut pages: BTreeMap<(u64, usize), Arc<Vec<u8>>> = BTreeMap::new();
+        for crop in &self.crops {
+            if crop.thumb_source.is_some() {
+                continue;
+            }
+            // The current page preview is already being rendered and will fill
+            // in these thumbnails when it arrives.
+            if self.page_loading
+                && self.current_document_id == Some(crop.document_id)
+                && self.current_page == crop.page
+            {
+                continue;
+            }
+            if let Some(document) = self
+                .documents
+                .iter()
+                .find(|document| document.id == crop.document_id)
+            {
+                pages
+                    .entry((document.id, crop.page))
+                    .or_insert_with(|| document.bytes.clone());
+            }
+        }
+        if pages.is_empty() {
+            return;
+        }
+
+        let generation = self.project_generation;
+        let requests = pages
+            .into_iter()
+            .map(|((document_id, page), bytes)| (document_id, page, bytes))
+            .collect::<Vec<_>>();
+
+        cx.spawn(async move |this, cx| {
+            for (document_id, page, bytes) in requests {
+                let needed = this
+                    .update(cx, |this, _| {
+                        this.project_generation == generation
+                            && this.page_needs_thumbnails(document_id, page)
+                    })
+                    .unwrap_or(false);
+                if !needed {
+                    continue;
+                }
+
+                let rendered = cx
+                    .background_executor()
+                    .spawn(async move { pdf::render_page(&bytes, page, PREVIEW_SCALE) })
+                    .await;
+                let Ok(bitmap) = rendered else {
+                    continue;
+                };
+                let Ok(image) = bitmap.to_rgba_image() else {
+                    continue;
+                };
+
                 this.update(cx, |this, cx| {
-                    this.status = format!("Could not open the file picker: {err}");
+                    if this.project_generation != generation {
+                        return;
+                    }
+                    this.install_page_thumb_sources(document_id, page, &image);
                     cx.notify();
                 })
                 .ok();
             }
-            Err(_) => {}
         })
         .detach();
     }
+
+    fn previous_page(&mut self, cx: &mut Context<Self>) {
+        if self.current_page == 0 || self.active_page_count().is_none() {
+            return;
+        }
+        self.current_page -= 1;
+        self.render_current_page(cx);
+        self.mark_dirty(cx);
+    }
+
+    fn next_page(&mut self, cx: &mut Context<Self>) {
+        let Some(page_count) = self.active_page_count() else {
+            return;
+        };
+        if self.current_page + 1 >= page_count {
+            return;
+        }
+        self.current_page += 1;
+        self.render_current_page(cx);
+        self.mark_dirty(cx);
+    }
+
+    fn reveal_crop_page(&mut self, document_id: u64, page: usize, cx: &mut Context<Self>) {
+        let Some(document) = self
+            .documents
+            .iter()
+            .find(|document| document.id == document_id)
+        else {
+            return;
+        };
+        if page >= document.page_sizes.len() {
+            return;
+        }
+
+        let changed = self.current_document_id != Some(document_id) || self.current_page != page;
+        self.current_document_id = Some(document_id);
+        self.current_page = page;
+        if changed || self.page_preview.is_none() {
+            self.render_current_page(cx);
+        }
+        self.mark_dirty(cx);
+    }
+
+    // ---------------------------------------------------------------------
+    // File pickers and exporting
+    // ---------------------------------------------------------------------
 
     fn pick_save_dir(&mut self, cx: &mut Context<Self>) {
         let receiver = cx.prompt_for_paths(PathPromptOptions {
@@ -290,7 +992,7 @@ impl CropScanApp {
                     this.update(cx, |this, cx| {
                         this.status = format!("Selections will be saved to {}.", path.display());
                         this.save_dir = Some(path);
-                        cx.notify();
+                        this.mark_dirty(cx);
                     })
                     .ok();
                 }
@@ -318,24 +1020,30 @@ impl CropScanApp {
             cx.notify();
             return;
         };
-        let Some(bytes) = self.pdf_bytes.clone() else {
-            self.status = "Open a PDF before saving.".into();
-            cx.notify();
-            return;
-        };
         if self.crops.is_empty() {
             self.status = "There are no selections to save.".into();
             cx.notify();
             return;
         }
 
+        let sources = self
+            .documents
+            .iter()
+            .map(|document| (document.id, document.bytes.clone()))
+            .collect::<HashMap<_, _>>();
         let jobs = self
             .crops
             .iter()
             .filter_map(|crop| {
                 let buffer = self.buffers.get(crop.buffer)?;
+                let document = self
+                    .documents
+                    .iter()
+                    .find(|document| document.id == crop.document_id)?;
                 Some(SaveJob {
                     crop_id: crop.id,
+                    document_id: document.id,
+                    document_name: document.name.clone(),
                     page: crop.page,
                     rect: crop.rect,
                     transform: buffer.transform,
@@ -344,6 +1052,12 @@ impl CropScanApp {
             })
             .collect::<Vec<_>>();
 
+        if jobs.is_empty() {
+            self.status = "There are no selections to save.".into();
+            cx.notify();
+            return;
+        }
+
         self.busy = true;
         self.status = format!("Rendering and saving {} selection(s)...", jobs.len());
         cx.notify();
@@ -351,7 +1065,7 @@ impl CropScanApp {
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { save_crops(&bytes, &jobs, &dir) })
+                .spawn(async move { save_crops(&sources, &jobs, &dir) })
                 .await;
 
             this.update(cx, |this, cx| {
@@ -399,7 +1113,7 @@ impl CropScanApp {
         self.buffers.push(BufferSection::new(index));
         self.selected_buffer = index;
         self.status = format!("Added Buffer {}.", index + 1);
-        cx.notify();
+        self.mark_dirty(cx);
     }
 
     fn delete_selected_buffer(&mut self, cx: &mut Context<Self>) {
@@ -421,7 +1135,7 @@ impl CropScanApp {
         self.selected_buffer = removed.min(self.buffers.len() - 1);
         self.rebuild_all_thumbnails();
         self.status = "Removed buffer; its crops were moved to the neighbouring buffer.".into();
-        cx.notify();
+        self.mark_dirty(cx);
     }
 
     fn rotate_selected_buffer(&mut self, clockwise: bool, cx: &mut Context<Self>) {
@@ -435,7 +1149,7 @@ impl CropScanApp {
         }
         let index = self.selected_buffer;
         self.rebuild_buffer_thumbnails(index);
-        cx.notify();
+        self.mark_dirty(cx);
     }
 
     fn tilt_selected_buffer(&mut self, degrees: f32, cx: &mut Context<Self>) {
@@ -445,7 +1159,7 @@ impl CropScanApp {
         buffer.transform.tilt_by(degrees);
         let index = self.selected_buffer;
         self.rebuild_buffer_thumbnails(index);
-        cx.notify();
+        self.mark_dirty(cx);
     }
 
     fn reset_selected_buffer(&mut self, cx: &mut Context<Self>) {
@@ -455,7 +1169,7 @@ impl CropScanApp {
         buffer.transform.reset();
         let index = self.selected_buffer;
         self.rebuild_buffer_thumbnails(index);
-        cx.notify();
+        self.mark_dirty(cx);
     }
 
     fn rebuild_buffer_thumbnails(&mut self, buffer_index: usize) {
@@ -558,6 +1272,9 @@ impl CropScanApp {
         };
         drag.current = position;
 
+        let Some(document_id) = self.current_document_id else {
+            return;
+        };
         let rect = NormRect::from_points(drag.start, drag.current);
         let Some(preview) = self.page_preview.as_ref() else {
             return;
@@ -569,11 +1286,11 @@ impl CropScanApp {
             return;
         }
 
-        if self
-            .crops
-            .iter()
-            .any(|crop| crop.page == self.current_page && crop.rect.overlaps(&rect))
-        {
+        if self.crops.iter().any(|crop| {
+            crop.document_id == document_id
+                && crop.page == self.current_page
+                && crop.rect.overlaps(&rect)
+        }) {
             self.status = "Crops on the same page may not overlap.".into();
             cx.notify();
             return;
@@ -598,6 +1315,7 @@ impl CropScanApp {
 
         self.crops.push(Crop {
             id,
+            document_id,
             page: self.current_page,
             rect,
             buffer,
@@ -613,7 +1331,7 @@ impl CropScanApp {
             "Added a selection on page {} to {buffer_name}.",
             self.current_page + 1
         );
-        cx.notify();
+        self.mark_dirty(cx);
     }
 
     fn on_page_mouse_up_out(
@@ -652,7 +1370,9 @@ impl CropScanApp {
     }
 
     fn current_page_aspect(&self) -> Option<f32> {
-        if let Some((width, height)) = self.page_sizes.get(self.current_page)
+        if let Some((width, height)) = self
+            .active_document()
+            .and_then(|document| document.page_sizes.get(self.current_page))
             && *width > 0.0
             && *height > 0.0
         {
@@ -674,46 +1394,216 @@ impl CropScanApp {
         self.crops.retain(|crop| crop.id != id);
         self.thumbnails.remove(&id);
         self.status = "Removed the selection.".into();
-        cx.notify();
+        self.mark_dirty(cx);
     }
 
     // ---------------------------------------------------------------------
     // UI
     // ---------------------------------------------------------------------
 
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> Div {
-        let mut content = div().flex().flex_col().gap_4().p_4().text_color(rgb(TEXT));
+    fn render_sidebar(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let mut content = div().flex().flex_col().gap_4().p_4().text_color(theme.text);
 
-        // Document picker
-        let mut document_section = div().flex().flex_col().gap_2();
-        if let Some(path) = &self.pdf_path {
-            let name = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("PDF")
-                .to_string();
-            document_section = document_section
-                .child(section_label("DOCUMENT"))
-                .child(div().text_sm().child(name))
-                .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
-                    "{} page{}",
-                    self.page_sizes.len(),
-                    if self.page_sizes.len() == 1 { "" } else { "s" }
-                )));
+        // Project controls
+        let project_name = self
+            .project_dir
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .and_then(|name| name.to_str())
+            .unwrap_or("Unsaved project")
+            .to_string();
+        let project_hint = self
+            .project_dir
+            .as_ref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| "Save the project to keep its PDFs and selections.".into());
+        let dirty_label = if self.project_dir.is_none() {
+            if self.documents.is_empty() {
+                "No folder"
+            } else {
+                "Not saved"
+            }
+        } else if self.dirty {
+            "Unsaved changes"
         } else {
-            document_section = document_section.child(section_label("DOCUMENT")).child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(MUTED))
-                    .child("No PDF open yet."),
-            );
-        }
-        document_section = document_section.child(
-            action_button("Open PDF...", !self.busy)
-                .id("sidebar-open-pdf")
-                .on_click(cx.listener(|this, _, _, cx| this.pick_pdf(cx))),
+            "Saved"
+        };
+
+        content = content.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(section_label("PROJECT", theme))
+                        .child(div().text_xs().text_color(theme.muted).child(dirty_label)),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .truncate()
+                        .child(project_name),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted)
+                        .truncate()
+                        .child(project_hint),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            action_button("Save", !self.busy, theme)
+                                .id("save-project")
+                                .when(!self.busy, |button| {
+                                    button.on_click(
+                                        cx.listener(|this, _, _, cx| this.save_project(cx)),
+                                    )
+                                }),
+                        )
+                        .child(
+                            action_button("Save as...", !self.busy, theme)
+                                .id("save-project-as")
+                                .when(!self.busy, |button| {
+                                    button.on_click(
+                                        cx.listener(|this, _, _, cx| this.pick_save_project_as(cx)),
+                                    )
+                                }),
+                        )
+                        .child(
+                            action_button("Open...", !self.busy, theme)
+                                .id("open-project")
+                                .when(!self.busy, |button| {
+                                    button.on_click(
+                                        cx.listener(|this, _, _, cx| this.pick_open_project(cx)),
+                                    )
+                                }),
+                        ),
+                ),
         );
-        content = content.child(document_section);
+
+        // Imported PDFs
+        let mut document_rows = Vec::new();
+        for (index, document) in self.documents.iter().enumerate() {
+            let document_id = document.id;
+            let selected = self.current_document_id == Some(document_id);
+            let color = buffer_color(index);
+            let page_count = document.page_sizes.len();
+            let name = document.name.clone();
+            let selection_count = self
+                .crops
+                .iter()
+                .filter(|crop| crop.document_id == document_id)
+                .count();
+
+            let row =
+                div()
+                    .id(("document-row", document_id))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(if selected {
+                        color.opacity(0.8)
+                    } else {
+                        theme.border
+                    })
+                    .bg(if selected {
+                        color.opacity(0.08)
+                    } else {
+                        theme.panel_bg
+                    })
+                    .child(
+                        div()
+                            .id(("select-document", document_id))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .flex_1()
+                            .min_w_0()
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.select_document(document_id, cx)
+                            }))
+                            .child(div().w(px(9.0)).h(px(9.0)).rounded_full().bg(color))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .truncate()
+                                            .child(name),
+                                    )
+                                    .child(div().text_xs().text_color(theme.muted).child(format!(
+                                        "{} page{} · {} crop{}",
+                                        page_count,
+                                        if page_count == 1 { "" } else { "s" },
+                                        selection_count,
+                                        if selection_count == 1 { "" } else { "s" }
+                                    ))),
+                            ),
+                    )
+                    .child(
+                        action_button("Remove", !self.busy, theme)
+                            .id(("remove-document", document_id))
+                            .when(!self.busy, |button| {
+                                button.on_click(cx.listener(move |this, _, _, cx| {
+                                    this.remove_document(document_id, cx)
+                                }))
+                            }),
+                    )
+                    .into_any_element();
+            document_rows.push(row);
+        }
+
+        let mut documents_section = div().flex().flex_col().gap_2().child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(section_label("PDF FILES", theme))
+                .child(
+                    action_button("Import...", !self.busy, theme)
+                        .id("import-pdf")
+                        .when(!self.busy, |button| {
+                            button.on_click(cx.listener(|this, _, _, cx| this.pick_pdfs(cx)))
+                        }),
+                ),
+        );
+
+        if document_rows.is_empty() {
+            documents_section = documents_section.child(
+                div()
+                    .p_3()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme.border)
+                    .text_xs()
+                    .text_color(theme.muted)
+                    .child("No PDFs imported yet."),
+            );
+        } else {
+            documents_section =
+                documents_section.child(div().flex().flex_col().gap_2().children(document_rows));
+        }
+        content = content.child(documents_section);
 
         // Buffers heading + list
         content = content.child(
@@ -721,11 +1611,13 @@ impl CropScanApp {
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(section_label("BUFFER SECTIONS"))
+                .child(section_label("BUFFER SECTIONS", theme))
                 .child(
-                    action_button("Add buffer", !self.busy)
+                    action_button("Add buffer", !self.busy, theme)
                         .id("add-buffer")
-                        .on_click(cx.listener(|this, _, _, cx| this.add_buffer(cx))),
+                        .when(!self.busy, |button| {
+                            button.on_click(cx.listener(|this, _, _, cx| this.add_buffer(cx)))
+                        }),
                 ),
         );
 
@@ -750,17 +1642,17 @@ impl CropScanApp {
                 .border_color(if selected {
                     color.opacity(0.8)
                 } else {
-                    rgb(BORDER).into()
+                    theme.border
                 })
                 .bg(if selected {
                     color.opacity(0.08)
                 } else {
-                    rgb(PANEL_BG).into()
+                    theme.panel_bg
                 })
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.selected_buffer = index;
-                    cx.notify();
+                    this.mark_dirty(cx);
                 }))
                 .child(
                     div()
@@ -775,7 +1667,7 @@ impl CropScanApp {
                                 .child(buffer.name.clone()),
                         ),
                 )
-                .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
+                .child(div().text_xs().text_color(theme.muted).child(format!(
                     "{} crop{}",
                     count,
                     if count == 1 { "" } else { "s" }
@@ -796,9 +1688,9 @@ impl CropScanApp {
                     .gap_2()
                     .p_3()
                     .rounded_md()
-                    .bg(rgb(PANEL_BG))
+                    .bg(theme.panel_bg)
                     .border_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(theme.border)
                     .child(
                         div()
                             .flex()
@@ -808,13 +1700,13 @@ impl CropScanApp {
                                 div()
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(MUTED))
+                                    .text_color(theme.muted)
                                     .child("OUTPUT ORIENTATION"),
                             )
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(rgb(MUTED))
+                                    .text_color(theme.muted)
                                     .child(format!("{} deg", transform.rotation_degrees())),
                             ),
                     )
@@ -824,14 +1716,14 @@ impl CropScanApp {
                             .items_center()
                             .gap_2()
                             .child(
-                                action_button("Rotate -90", !self.busy)
+                                action_button("Rotate -90", !self.busy, theme)
                                     .id(("rotate-ccw", self.selected_buffer))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.rotate_selected_buffer(false, cx)
                                     })),
                             )
                             .child(
-                                action_button("Rotate +90", !self.busy)
+                                action_button("Rotate +90", !self.busy, theme)
                                     .id(("rotate-cw", self.selected_buffer))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.rotate_selected_buffer(true, cx)
@@ -843,7 +1735,7 @@ impl CropScanApp {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(div().text_xs().text_color(rgb(MUTED)).child("Tilt"))
+                            .child(div().text_xs().text_color(theme.muted).child("Tilt"))
                             .child(
                                 div()
                                     .text_xs()
@@ -852,7 +1744,7 @@ impl CropScanApp {
                             )
                             .child(div().flex_1())
                             .child(
-                                action_button("Reset", !self.busy)
+                                action_button("Reset", !self.busy, theme)
                                     .id(("transform-reset", self.selected_buffer))
                                     .on_click(
                                         cx.listener(|this, _, _, cx| {
@@ -867,28 +1759,28 @@ impl CropScanApp {
                             .items_center()
                             .gap_2()
                             .child(
-                                action_button("-5", !self.busy)
+                                action_button("-5", !self.busy, theme)
                                     .id(("tilt-minus-5", self.selected_buffer))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.tilt_selected_buffer(-5.0, cx)
                                     })),
                             )
                             .child(
-                                action_button("-0.5", !self.busy)
+                                action_button("-0.5", !self.busy, theme)
                                     .id(("tilt-minus", self.selected_buffer))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.tilt_selected_buffer(-0.5, cx)
                                     })),
                             )
                             .child(
-                                action_button("+0.5", !self.busy)
+                                action_button("+0.5", !self.busy, theme)
                                     .id(("tilt-plus", self.selected_buffer))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.tilt_selected_buffer(0.5, cx)
                                     })),
                             )
                             .child(
-                                action_button("+5", !self.busy)
+                                action_button("+5", !self.busy, theme)
                                     .id(("tilt-plus-5", self.selected_buffer))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.tilt_selected_buffer(5.0, cx)
@@ -898,11 +1790,11 @@ impl CropScanApp {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(MUTED))
+                            .text_color(theme.muted)
                             .child("Rotation and tilt apply to every crop in this buffer."),
                     )
                     .child(
-                        action_button("Delete this buffer", can_delete)
+                        action_button("Delete this buffer", can_delete, theme)
                             .id(("delete-buffer", self.selected_buffer))
                             .when(can_delete, |button| {
                                 button.on_click(
@@ -925,11 +1817,11 @@ impl CropScanApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(section_label("SELECTIONS IN BUFFER"))
+                    .child(section_label("SELECTIONS IN BUFFER", theme))
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(MUTED))
+                            .text_color(theme.muted)
                             .child(format!("{selection_count}")),
                     ),
             ),
@@ -941,9 +1833,9 @@ impl CropScanApp {
                     .p_3()
                     .rounded_md()
                     .border_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(theme.border)
                     .text_xs()
-                    .text_color(rgb(MUTED))
+                    .text_color(theme.muted)
                     .child("Drag a rectangle on the page to add a crop to this buffer."),
             );
         } else {
@@ -955,6 +1847,13 @@ impl CropScanApp {
             {
                 let id = crop.id;
                 let page = crop.page;
+                let document_id = crop.document_id;
+                let document_name = self
+                    .documents
+                    .iter()
+                    .find(|document| document.id == document_id)
+                    .map(|document| document.name.clone())
+                    .unwrap_or_else(|| "Missing PDF".into());
                 let thumb = self.thumbnails.get(&id).cloned();
                 let thumbnail = match thumb {
                     Some(thumb) => img(ImageSource::Render(thumb))
@@ -967,7 +1866,7 @@ impl CropScanApp {
                         .w(px(64.0))
                         .h(px(64.0))
                         .rounded_md()
-                        .bg(rgb(0xe2e8f0))
+                        .bg(theme.subtle_bg)
                         .into_any_element(),
                 };
 
@@ -978,9 +1877,9 @@ impl CropScanApp {
                         .gap_2()
                         .p_2()
                         .rounded_md()
-                        .bg(rgb(PANEL_BG))
+                        .bg(theme.panel_bg)
                         .border_1()
-                        .border_color(rgb(BORDER))
+                        .border_color(theme.border)
                         .child(thumbnail)
                         .child(
                             div()
@@ -988,31 +1887,38 @@ impl CropScanApp {
                                 .flex_col()
                                 .gap_1()
                                 .flex_1()
+                                .min_w_0()
                                 .child(
                                     div()
                                         .text_sm()
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .child(format!("Page {}", page + 1)),
+                                        .truncate()
+                                        .child(document_name),
                                 )
-                                .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
-                                    "{:.0}% x {:.0}%",
+                                .child(div().text_xs().text_color(theme.muted).child(format!(
+                                    "Page {} · {:.0}% x {:.0}%",
+                                    page + 1,
                                     crop.rect.w * 100.0,
                                     crop.rect.h * 100.0
                                 )))
                                 .child(
-                                    action_button("Show page", !self.busy)
+                                    action_button("Show page", !self.busy, theme)
                                         .id(("show-crop-page", id))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.go_to_page(page, cx)
-                                        })),
+                                        .when(!self.busy, |button| {
+                                            button.on_click(cx.listener(move |this, _, _, cx| {
+                                                this.reveal_crop_page(document_id, page, cx)
+                                            }))
+                                        }),
                                 ),
                         )
                         .child(
-                            action_button("Remove", !self.busy)
+                            action_button("Remove", !self.busy, theme)
                                 .id(("remove-crop", id))
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.remove_crop(id, cx)),
-                                ),
+                                .when(!self.busy, |button| {
+                                    button.on_click(
+                                        cx.listener(move |this, _, _, cx| this.remove_crop(id, cx)),
+                                    )
+                                }),
                         )
                         .into_any_element(),
                 );
@@ -1031,19 +1937,29 @@ impl CropScanApp {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(section_label("OUTPUT FOLDER"))
-                .child(div().text_xs().text_color(rgb(MUTED)).child(output_text))
+                .child(section_label("OUTPUT FOLDER", theme))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted)
+                        .truncate()
+                        .child(output_text),
+                )
                 .child(
                     div()
                         .flex()
                         .gap_2()
                         .child(
-                            action_button("Choose folder...", !self.busy)
+                            action_button("Choose folder...", !self.busy, theme)
                                 .id("choose-output-dir")
-                                .on_click(cx.listener(|this, _, _, cx| this.pick_save_dir(cx))),
+                                .when(!self.busy, |button| {
+                                    button.on_click(
+                                        cx.listener(|this, _, _, cx| this.pick_save_dir(cx)),
+                                    )
+                                }),
                         )
                         .child(
-                            action_button("Open folder", self.save_dir.is_some())
+                            action_button("Open folder", self.save_dir.is_some(), theme)
                                 .id("open-output-dir")
                                 .when(self.save_dir.is_some(), |button| {
                                     button.on_click(cx.listener(|this, _, _, cx| {
@@ -1059,13 +1975,13 @@ impl CropScanApp {
 
         div()
             .h_full()
-            .w(px(380.0))
+            .w(px(400.0))
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .bg(rgb(SIDEBAR_BG))
+            .bg(theme.sidebar_bg)
             .border_1()
-            .border_color(rgb(BORDER))
+            .border_color(theme.border)
             .child(
                 div()
                     .p_4()
@@ -1076,13 +1992,13 @@ impl CropScanApp {
                         div()
                             .text_xl()
                             .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(TEXT))
+                            .text_color(theme.text)
                             .child("CropScan"),
                     )
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(MUTED))
+                            .text_color(theme.muted)
                             .child("Scanned pages in. Straightened images out."),
                     ),
             )
@@ -1098,32 +2014,36 @@ impl CropScanApp {
                 div()
                     .p_3()
                     .border_1()
-                    .border_color(rgb(BORDER))
-                    .bg(rgb(PANEL_BG))
+                    .border_color(theme.border)
+                    .bg(theme.panel_bg)
                     .child(
                         div()
                             .text_xs()
-                            .text_color(if self.busy { rgb(ACCENT) } else { rgb(MUTED) })
+                            .text_color(if self.busy { theme.accent } else { theme.muted })
                             .child(self.status.clone()),
                     ),
             )
     }
 
-    fn render_main(&self, cx: &mut Context<Self>) -> Div {
-        let has_pdf = self.pdf_bytes.is_some();
-        let has_previous = has_pdf && self.current_page > 0;
-        let has_next = has_pdf && self.current_page + 1 < self.page_sizes.len();
-        let page_label = if has_pdf {
-            format!(
-                "Page {} of {}",
-                self.current_page + 1,
-                self.page_sizes.len()
-            )
-        } else {
-            "No PDF open".into()
+    fn render_main(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let has_documents = !self.documents.is_empty();
+        let has_previous = has_documents && self.current_page > 0;
+        let Some(page_count) = self.active_page_count() else {
+            return self.render_main_without_pages(theme, cx);
         };
+        let has_next = self.current_page + 1 < page_count;
+        let document_name = self
+            .active_document()
+            .map(|document| document.name.as_str())
+            .unwrap_or("PDF");
+        let page_label = format!(
+            "{} · Page {} of {}",
+            document_name,
+            self.current_page + 1,
+            page_count
+        );
 
-        let previous = action_button("< Previous", has_previous);
+        let previous = action_button("< Previous", has_previous, theme);
         let previous = if has_previous {
             previous
                 .id("previous-page")
@@ -1132,7 +2052,7 @@ impl CropScanApp {
             previous.id("previous-page")
         };
 
-        let next = action_button("Next >", has_next);
+        let next = action_button("Next >", has_next, theme);
         let next = if has_next {
             next.id("next-page")
                 .on_click(cx.listener(|this, _, _, cx| this.next_page(cx)))
@@ -1144,17 +2064,17 @@ impl CropScanApp {
         let save_label = if self.busy {
             "Saving...".to_string()
         } else {
-            format!("Save all ({})", self.crops.len())
+            format!("Save images ({})", self.crops.len())
         };
-        let save = action_button(save_label, can_save)
+        let save = action_button(save_label, can_save, theme)
             .id("save-all")
-            .bg(if can_save { rgb(ACCENT) } else { rgb(0xe2e8f0) })
-            .border_color(if can_save { rgb(ACCENT) } else { rgb(BORDER) })
-            .text_color(if can_save {
-                gpui::white()
+            .bg(if can_save {
+                theme.accent
             } else {
-                rgb(MUTED).into()
+                theme.disabled_bg
             })
+            .border_color(if can_save { theme.accent } else { theme.border })
+            .text_color(if can_save { gpui::white() } else { theme.muted })
             .when(can_save, |button| {
                 button.on_click(cx.listener(|this, _, _, cx| this.start_save(cx)))
             });
@@ -1165,7 +2085,7 @@ impl CropScanApp {
             .h_full()
             .flex()
             .flex_col()
-            .bg(rgb(PAGE_BG))
+            .bg(theme.page_bg)
             .child(
                 div()
                     .flex()
@@ -1173,15 +2093,17 @@ impl CropScanApp {
                     .gap_3()
                     .px_4()
                     .py_3()
-                    .bg(rgb(PANEL_BG))
+                    .bg(theme.panel_bg)
                     .border_1()
-                    .border_color(rgb(BORDER))
-                    .text_color(rgb(TEXT))
+                    .border_color(theme.border)
+                    .text_color(theme.text)
                     .child(previous)
                     .child(
                         div()
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
+                            .min_w_0()
+                            .truncate()
                             .child(page_label),
                     )
                     .child(next)
@@ -1189,16 +2111,89 @@ impl CropScanApp {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(MUTED))
+                            .text_color(theme.muted)
                             .child("Drag a rectangle around a photo. Selections may not overlap."),
                     )
                     .child(save),
             )
-            .child(div().flex_1().min_h_0().p_4().child(self.render_viewer(cx)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .p_4()
+                    .child(self.render_viewer(theme, cx)),
+            )
     }
 
-    fn render_viewer(&self, cx: &mut Context<Self>) -> AnyElement {
-        if self.pdf_bytes.is_none() {
+    fn render_main_without_pages(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let can_save = !self.busy && !self.crops.is_empty() && self.save_dir.is_some();
+        let save_label = if self.busy {
+            "Saving...".to_string()
+        } else {
+            format!("Save images ({})", self.crops.len())
+        };
+        let save = action_button(save_label, can_save, theme)
+            .id("save-all")
+            .bg(if can_save {
+                theme.accent
+            } else {
+                theme.disabled_bg
+            })
+            .border_color(if can_save { theme.accent } else { theme.border })
+            .text_color(if can_save { gpui::white() } else { theme.muted })
+            .when(can_save, |button| {
+                button.on_click(cx.listener(|this, _, _, cx| this.start_save(cx)))
+            });
+
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(theme.page_bg)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px_4()
+                    .py_3()
+                    .bg(theme.panel_bg)
+                    .border_1()
+                    .border_color(theme.border)
+                    .text_color(theme.text)
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("No PDF open"),
+                    )
+                    .child(div().flex_1())
+                    .child(save),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .p_4()
+                    .child(self.render_viewer(theme, cx)),
+            )
+    }
+
+    fn render_viewer(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        if self.active_document().is_none() {
+            let title = if self.project_dir.is_some() {
+                "Import a scanned PDF to begin"
+            } else {
+                "Open a project or import scanned PDFs"
+            };
+            let subtitle = if self.project_dir.is_some() {
+                "Every PDF you import is stored inside this project folder."
+            } else {
+                "Projects keep your imported PDFs, crops, and buffer transforms together."
+            };
+
             return div()
                 .size_full()
                 .flex()
@@ -1206,23 +2201,40 @@ impl CropScanApp {
                 .items_center()
                 .justify_center()
                 .gap_3()
-                .text_color(gpui::white())
+                .text_color(theme.viewer_text)
                 .child(
                     div()
                         .text_xl()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("Open a scanned PDF to begin"),
+                        .child(title),
                 )
                 .child(
                     div()
                         .text_sm()
-                        .text_color(rgb(0x94a3b8))
-                        .child("The original scan is rendered at high resolution when saving."),
+                        .text_color(theme.viewer_muted)
+                        .child(subtitle),
                 )
                 .child(
-                    action_button("Open PDF...", true)
-                        .id("welcome-open-pdf")
-                        .on_click(cx.listener(|this, _, _, cx| this.pick_pdf(cx))),
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            action_button("Import PDF...", !self.busy, theme)
+                                .id("welcome-import-pdf")
+                                .when(!self.busy, |button| {
+                                    button
+                                        .on_click(cx.listener(|this, _, _, cx| this.pick_pdfs(cx)))
+                                }),
+                        )
+                        .child(
+                            action_button("Open project...", !self.busy, theme)
+                                .id("welcome-open-project")
+                                .when(!self.busy, |button| {
+                                    button.on_click(
+                                        cx.listener(|this, _, _, cx| this.pick_open_project(cx)),
+                                    )
+                                }),
+                        ),
                 )
                 .into_any_element();
         }
@@ -1235,19 +2247,14 @@ impl CropScanApp {
                 .items_center()
                 .justify_center()
                 .gap_2()
-                .text_color(gpui::white())
+                .text_color(theme.viewer_text)
                 .child(
                     div()
                         .text_lg()
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("Could not render this page"),
                 )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(rgb(0xfca5a5))
-                        .child(error.clone()),
-                )
+                .child(div().text_sm().text_color(theme.error).child(error.clone()))
                 .into_any_element();
         }
 
@@ -1258,7 +2265,7 @@ impl CropScanApp {
                 .items_center()
                 .justify_center()
                 .text_sm()
-                .text_color(rgb(0x94a3b8))
+                .text_color(theme.viewer_muted)
                 .child(format!("Rendering page {}...", self.current_page + 1))
                 .into_any_element();
         }
@@ -1270,13 +2277,16 @@ impl CropScanApp {
         let Some(preview) = self.page_preview.as_ref() else {
             return div().into_any_element();
         };
+        let Some(document_id) = self.current_document_id else {
+            return div().into_any_element();
+        };
 
         let aspect = self.current_page_aspect().unwrap_or(1.0);
         let page_render = preview.render.clone();
         let crops = self
             .crops
             .iter()
-            .filter(|crop| crop.page == self.current_page)
+            .filter(|crop| crop.document_id == document_id && crop.page == self.current_page)
             .map(|crop| (crop.rect, crop.buffer))
             .collect::<Vec<_>>();
 
@@ -1285,9 +2295,11 @@ impl CropScanApp {
             .map(|drag| NormRect::from_points(drag.start, drag.current));
         let drag_overlaps = drag_rect
             .map(|rect| {
-                self.crops
-                    .iter()
-                    .any(|crop| crop.page == self.current_page && crop.rect.overlaps(&rect))
+                self.crops.iter().any(|crop| {
+                    crop.document_id == document_id
+                        && crop.page == self.current_page
+                        && crop.rect.overlaps(&rect)
+                })
             })
             .unwrap_or(false);
 
@@ -1342,14 +2354,21 @@ impl CropScanApp {
 }
 
 impl Render for CropScanApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let sidebar = self.render_sidebar(cx);
-        let main = self.render_main(cx);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::from_appearance(window.appearance());
+        let title = self.window_title();
+        if self.last_title.as_deref() != Some(title.as_str()) {
+            window.set_window_title(&title);
+            self.last_title = Some(title);
+        }
+
+        let sidebar = self.render_sidebar(&theme, cx);
+        let main = self.render_main(&theme, cx);
         div()
             .size_full()
             .flex()
             .flex_row()
-            .bg(rgb(PAGE_BG))
+            .bg(theme.page_bg)
             .child(sidebar)
             .child(main)
     }
@@ -1359,6 +2378,10 @@ impl Render for CropScanApp {
 // Helpers
 // -------------------------------------------------------------------------
 
+fn color(hex: u32) -> Hsla {
+    rgb(hex).into()
+}
+
 fn default_output_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -1366,15 +2389,15 @@ fn default_output_dir() -> Option<PathBuf> {
         .map(|home| home.join("Pictures").join("CropScan"))
 }
 
-fn section_label(text: &'static str) -> Div {
+fn section_label(text: &'static str, theme: &Theme) -> Div {
     div()
         .text_xs()
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(MUTED))
+        .text_color(theme.muted)
         .child(text)
 }
 
-fn action_button(label: impl Into<SharedString>, enabled: bool) -> Div {
+fn action_button(label: impl Into<SharedString>, enabled: bool, theme: &Theme) -> Div {
     let button = div()
         .flex()
         .items_center()
@@ -1383,16 +2406,16 @@ fn action_button(label: impl Into<SharedString>, enabled: bool) -> Div {
         .py_1()
         .rounded_md()
         .border_1()
-        .border_color(rgb(BORDER))
-        .bg(rgb(PANEL_BG))
+        .border_color(theme.border)
+        .bg(theme.panel_bg)
         .text_xs()
-        .text_color(rgb(TEXT))
+        .text_color(theme.text)
         .child(label.into());
 
     if enabled {
         button
             .cursor_pointer()
-            .hover(|style| style.bg(rgb(0xf1f5f9)))
+            .hover(move |style| style.bg(theme.hover))
     } else {
         button.opacity(0.4)
     }
@@ -1437,17 +2460,30 @@ fn render_image(mut image: RgbaImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(smallvec![image::Frame::new(image)]))
 }
 
-fn save_crops(bytes: &Arc<Vec<u8>>, jobs: &[SaveJob], dir: &Path) -> Result<SaveReport> {
+fn save_crops(
+    sources: &HashMap<u64, Arc<Vec<u8>>>,
+    jobs: &[SaveJob],
+    dir: &Path,
+) -> Result<SaveReport> {
     std::fs::create_dir_all(dir)
         .with_context(|| format!("could not create output folder {}", dir.display()))?;
 
-    let mut by_page: BTreeMap<usize, Vec<&SaveJob>> = BTreeMap::new();
+    let mut by_page: BTreeMap<(u64, usize), Vec<&SaveJob>> = BTreeMap::new();
     for job in jobs {
-        by_page.entry(job.page).or_default().push(job);
+        by_page
+            .entry((job.document_id, job.page))
+            .or_default()
+            .push(job);
     }
 
     let mut report = SaveReport::default();
-    for (page, page_jobs) in by_page {
+    for ((document_id, page), page_jobs) in by_page {
+        let Some(bytes) = sources.get(&document_id) else {
+            report
+                .errors
+                .push(format!("document {document_id}: missing PDF data"));
+            continue;
+        };
         let page_image = match pdf::render_page(bytes, page, SAVE_SCALE) {
             Ok(bitmap) => match bitmap.to_rgba_image() {
                 Ok(image) => image,
@@ -1472,9 +2508,21 @@ fn save_crops(bytes: &Arc<Vec<u8>>, jobs: &[SaveJob], dir: &Path) -> Result<Save
                 continue;
             };
             let output = apply_transform(crop, job.transform);
+            let document_slug = slugify(&job.document_name);
+            let document_slug = if document_slug.is_empty() {
+                "document".to_string()
+            } else {
+                document_slug
+            };
+            let buffer_slug = slugify(&job.buffer_name);
+            let buffer_slug = if buffer_slug.is_empty() {
+                "buffer".to_string()
+            } else {
+                buffer_slug
+            };
             let filename = format!(
-                "{}_page-{:03}_crop-{:03}.png",
-                slugify(&job.buffer_name),
+                "{document_slug}-{}_{buffer_slug}_page-{:03}_crop-{:03}.png",
+                job.document_id,
                 page + 1,
                 job.crop_id
             );
@@ -1516,11 +2564,7 @@ fn slugify(name: &str) -> String {
     while output.ends_with('-') {
         output.pop();
     }
-    if output.is_empty() {
-        "buffer".into()
-    } else {
-        output
-    }
+    output
 }
 
 fn unique_path(path: PathBuf) -> PathBuf {
