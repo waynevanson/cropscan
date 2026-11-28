@@ -1,6 +1,6 @@
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, VecDeque},
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -33,6 +33,12 @@ const BASE_PREVIEW_SCALE: f32 = 1.6;
 const MAX_PREVIEW_SCALE: f32 = 3.2;
 /// PDF points are 1/72 inch; scans in the reference set are 300 DPI.
 const SAVE_SCALE: f32 = 300.0 / 72.0;
+/// Recently viewed selections keep their 300 DPI renders around so moving
+/// between them does not start the PDF renderer again.
+const DETAIL_CACHE_MAX_ENTRIES: usize = 4;
+/// A full-page crop at 300 DPI can be tens of megabytes, so the cache is also
+/// bounded by its estimated CPU-side pixel memory.
+const DETAIL_CACHE_MAX_BYTES: usize = 128 * 1024 * 1024;
 const THUMBNAIL_SIDE: u32 = 420;
 const MIN_SIDEBAR_WIDTH: f32 = 260.0;
 const MAX_SIDEBAR_WIDTH: f32 = 640.0;
@@ -65,6 +71,76 @@ struct DetailImage {
     base: Arc<RgbaImage>,
     /// `base` with the selection transformation applied.
     render: Arc<RenderImage>,
+}
+
+/// A small least-recently-used cache of 300 DPI selection renders.
+#[derive(Default)]
+struct DetailCache {
+    entries: HashMap<u64, DetailImage>,
+    order: VecDeque<u64>,
+    estimated_bytes: usize,
+}
+
+impl DetailCache {
+    fn contains(&self, id: u64) -> bool {
+        self.entries.contains_key(&id)
+    }
+
+    fn get(&self, id: u64) -> Option<&DetailImage> {
+        self.entries.get(&id)
+    }
+
+    fn get_mut(&mut self, id: u64) -> Option<&mut DetailImage> {
+        self.entries.get_mut(&id)
+    }
+
+    fn touch(&mut self, id: u64) {
+        if !self.entries.contains_key(&id) {
+            return;
+        }
+        self.order.retain(|cached| *cached != id);
+        self.order.push_back(id);
+    }
+
+    fn insert(&mut self, detail: DetailImage) {
+        let id = detail.crop_id;
+        self.remove(id);
+        self.estimated_bytes = self
+            .estimated_bytes
+            .saturating_add(detail_estimated_bytes(&detail));
+        self.order.push_back(id);
+        self.entries.insert(id, detail);
+
+        while self.entries.len() > 1
+            && (self.entries.len() > DETAIL_CACHE_MAX_ENTRIES
+                || self.estimated_bytes > DETAIL_CACHE_MAX_BYTES)
+        {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.remove(oldest);
+        }
+    }
+
+    fn remove(&mut self, id: u64) {
+        if let Some(detail) = self.entries.remove(&id) {
+            self.estimated_bytes = self
+                .estimated_bytes
+                .saturating_sub(detail_estimated_bytes(&detail));
+            self.order.retain(|cached| *cached != id);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+        self.estimated_bytes = 0;
+    }
+}
+
+fn detail_estimated_bytes(detail: &DetailImage) -> usize {
+    // The base bitmap and the GPUI render are separate CPU-side copies.
+    detail.base.as_raw().len().saturating_mul(2)
 }
 
 #[derive(Clone, Copy)]
@@ -273,8 +349,8 @@ pub struct CropScanApp {
     crops: Vec<Crop>,
     /// Low-resolution renders for the buffer grid.
     thumbnails: HashMap<u64, Arc<RenderImage>>,
-    /// Full-resolution render for the open selection page.
-    detail_image: Option<DetailImage>,
+    /// Recently viewed 300 DPI renders, keyed by selection id.
+    detail_cache: DetailCache,
     detail_loading: Option<u64>,
     detail_generation: u64,
     next_crop_id: u64,
@@ -352,7 +428,7 @@ impl CropScanApp {
             buffers: vec![BufferSection::new(0)],
             crops: Vec::new(),
             thumbnails: HashMap::new(),
-            detail_image: None,
+            detail_cache: DetailCache::default(),
             detail_loading: None,
             detail_generation: 0,
             next_crop_id: 1,
@@ -669,6 +745,9 @@ impl CropScanApp {
             })
             .collect();
         self.thumbnails.clear();
+        self.detail_cache.clear();
+        self.detail_loading = None;
+        self.detail_generation += 1;
 
         self.current_page = self
             .active_page_count()
@@ -951,6 +1030,9 @@ impl CropScanApp {
         self.crops.retain(|crop| crop.document_id != document_id);
         self.thumbnails
             .retain(|crop_id, _| !removed_crops.contains(crop_id));
+        for crop_id in &removed_crops {
+            self.detail_cache.remove(*crop_id);
+        }
 
         if was_current {
             self.current_document_id = self
@@ -1205,9 +1287,8 @@ impl CropScanApp {
             return Some(thumbnail.clone());
         }
 
-        self.detail_image
-            .as_ref()
-            .filter(|detail| detail.crop_id == id)
+        self.detail_cache
+            .get(id)
             .map(|detail| detail.render.clone())
             .or_else(|| self.thumbnails.get(&id).cloned())
     }
@@ -1215,17 +1296,16 @@ impl CropScanApp {
     /// Renders the open selection straight from the PDF at export resolution so
     /// the selection page matches the exported PNG instead of a 115 DPI preview.
     fn request_detail_image(&mut self, id: u64, cx: &mut Context<Self>) {
-        if self
-            .detail_image
-            .as_ref()
-            .is_some_and(|detail| detail.crop_id == id)
-        {
+        if self.detail_cache.contains(id) {
+            self.detail_cache.touch(id);
+            return;
+        }
+        if self.detail_loading == Some(id) {
             return;
         }
 
         self.detail_generation += 1;
         let generation = self.detail_generation;
-        self.detail_image = None;
         self.detail_loading = Some(id);
 
         let Some(crop) = self.crops.iter().find(|crop| crop.id == id) else {
@@ -1277,7 +1357,7 @@ impl CropScanApp {
         let transform = crop.transform;
         let base = Arc::new(base);
         let render = render_image(apply_transform((*base).clone(), transform));
-        self.detail_image = Some(DetailImage {
+        self.detail_cache.insert(DetailImage {
             crop_id: id,
             base,
             render,
@@ -1299,21 +1379,8 @@ impl CropScanApp {
         // The full-resolution base may still be rendering, in which case
         // `rebuild_crop_thumbnail` has already refreshed the low-resolution
         // fallback the selection page shows in the meantime.
-        if let Some(detail) = self
-            .detail_image
-            .as_mut()
-            .filter(|detail| detail.crop_id == id)
-        {
+        if let Some(detail) = self.detail_cache.get_mut(id) {
             detail.render = render_image(apply_transform((*detail.base).clone(), transform));
-        }
-    }
-
-    /// Drops the selection page render when the page is no longer open so a
-    /// 300 DPI page crop does not sit in memory for the rest of the session.
-    fn release_detail_image(&mut self) {
-        if self.open_selection.is_none() {
-            self.detail_image = None;
-            self.detail_loading = None;
         }
     }
 
@@ -2214,6 +2281,7 @@ impl CropScanApp {
 
         self.crops[index].rect = resize.current;
         self.crops[index].thumb_source = Some(thumb_source);
+        self.detail_cache.remove(resize.crop_id);
         self.rebuild_crop_thumbnail(resize.crop_id);
         self.status = format!("Resized the selection on page {}.", page + 1);
         self.mark_dirty(cx);
@@ -2262,6 +2330,7 @@ impl CropScanApp {
 
         self.crops[index].rect = moving.current;
         self.crops[index].thumb_source = Some(thumb_source);
+        self.detail_cache.remove(moving.crop_id);
         self.rebuild_crop_thumbnail(moving.crop_id);
         self.status = format!("Moved the selection on page {}.", page + 1);
         self.mark_dirty(cx);
@@ -2551,6 +2620,7 @@ impl CropScanApp {
     fn remove_crop(&mut self, id: u64, cx: &mut Context<Self>) {
         self.crops.retain(|crop| crop.id != id);
         self.thumbnails.remove(&id);
+        self.detail_cache.remove(id);
         if self.open_selection == Some(id) {
             self.go_back(cx);
         }
@@ -3928,7 +3998,6 @@ impl CropScanApp {
 impl Render for CropScanApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.normalize_view();
-        self.release_detail_image();
         self.sync_preview_scale(window, cx);
         let theme = Theme::from_appearance(window.appearance());
         let title = self.window_title();
