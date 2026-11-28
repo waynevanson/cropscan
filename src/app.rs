@@ -1247,10 +1247,8 @@ impl CropScanApp {
             let rendered = cx
                 .background_executor()
                 .spawn(async move {
-                    let bitmap = pdf::render_page(&bytes, page, SAVE_SCALE)?;
-                    let page_image = bitmap.to_rgba_image()?;
-                    crop_normalized(&page_image, rect)
-                        .context("the selection does not cover any pixels")
+                    let bitmap = pdf::render_page_region(&bytes, page, SAVE_SCALE, rect)?;
+                    bitmap.to_rgba_image()
                 })
                 .await;
 
@@ -4531,6 +4529,20 @@ fn save_crops(
                 .push(format!("document {document_id}: missing PDF data"));
             continue;
         };
+
+        // A single crop is cheaper to render on its own than to rasterise the
+        // whole page and throw most of it away. Multiple crops still share one
+        // page render, which avoids decoding the page once per crop.
+        if let [job] = page_jobs.as_slice() {
+            match pdf::render_page_region(bytes, page, SAVE_SCALE, job.rect)
+                .and_then(|bitmap| bitmap.to_rgba_image())
+            {
+                Ok(crop) => save_crop(crop, job, page, dir, &mut report),
+                Err(err) => report.errors.push(format!("page {}: {err:#}", page + 1)),
+            }
+            continue;
+        }
+
         let page_image = match pdf::render_page(bytes, page, SAVE_SCALE) {
             Ok(bitmap) => match bitmap.to_rgba_image() {
                 Ok(image) => image,
@@ -4554,38 +4566,42 @@ fn save_crops(
                 ));
                 continue;
             };
-            let output = apply_transform(crop, job.transform);
-            let document_slug = slugify(&job.document_name);
-            let document_slug = if document_slug.is_empty() {
-                "document".to_string()
-            } else {
-                document_slug
-            };
-            let buffer_slug = slugify(&job.buffer_name);
-            let buffer_slug = if buffer_slug.is_empty() {
-                "buffer".to_string()
-            } else {
-                buffer_slug
-            };
-            let filename = format!(
-                "{document_slug}-{}_{buffer_slug}_page-{:03}_crop-{:03}.png",
-                job.document_id,
-                page + 1,
-                job.crop_id
-            );
-            let path = unique_path(dir.join(filename));
-            match output.save(&path) {
-                Ok(()) => {
-                    report.saved += 1;
-                }
-                Err(err) => {
-                    report.errors.push(format!("{}: {err}", path.display()));
-                }
-            }
+            save_crop(crop, job, page, dir, &mut report);
         }
     }
 
     Ok(report)
+}
+
+fn save_crop(crop: RgbaImage, job: &SaveJob, page: usize, dir: &Path, report: &mut SaveReport) {
+    let output = apply_transform(crop, job.transform);
+    let document_slug = slugify(&job.document_name);
+    let document_slug = if document_slug.is_empty() {
+        "document".to_string()
+    } else {
+        document_slug
+    };
+    let buffer_slug = slugify(&job.buffer_name);
+    let buffer_slug = if buffer_slug.is_empty() {
+        "buffer".to_string()
+    } else {
+        buffer_slug
+    };
+    let filename = format!(
+        "{document_slug}-{}_{buffer_slug}_page-{:03}_crop-{:03}.png",
+        job.document_id,
+        page + 1,
+        job.crop_id
+    );
+    let path = unique_path(dir.join(filename));
+    match output.save(&path) {
+        Ok(()) => {
+            report.saved += 1;
+        }
+        Err(err) => {
+            report.errors.push(format!("{}: {err}", path.display()));
+        }
+    }
 }
 
 fn format_errors(errors: &[String]) -> String {
