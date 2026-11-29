@@ -2,15 +2,24 @@ use super::*;
 
 impl CropScanApp {
     pub(super) fn crop_at(&self, position: Point<Pixels>) -> Option<u64> {
-        let point = self.normalised_at(position, false)?;
+        let bounds = (*self.canvas_bounds.borrow())?;
+        let aspect = self.current_page_aspect()?;
+        let image = fit_bounds(bounds, aspect);
         let document_id = self.current_document_id?;
 
-        innermost_crop_id(
-            self.crops.iter().filter_map(|crop| {
-                (crop.document_id == document_id && crop.page == self.current_page)
-                    .then_some((crop.id, crop.effective_rect()))
-            }),
-            point,
+        innermost_rotated_crop_id(
+            self.crops
+                .iter()
+                .filter(|crop| crop.document_id == document_id && crop.page == self.current_page)
+                .map(|crop| {
+                    (
+                        crop.id,
+                        norm_to_bounds(image, crop.effective_rect()),
+                        crop.transform.tilt_degrees,
+                        rect_area(crop.effective_rect()),
+                    )
+                }),
+            position,
         )
     }
 
@@ -22,14 +31,19 @@ impl CropScanApp {
         let x = position.x.as_f32();
         let y = position.y.as_f32();
         const HIT_RADIUS: f32 = 10.0;
-        let innermost_area = self.normalised_at(position, false).and_then(|point| {
-            self.crops
-                .iter()
-                .filter(|crop| crop.document_id == document_id && crop.page == self.current_page)
-                .filter(|crop| rect_contains_point(crop.effective_rect(), point))
-                .map(|crop| rect_area(crop.effective_rect()))
-                .min_by(f32::total_cmp)
-        });
+        let innermost_area = self
+            .crops
+            .iter()
+            .filter(|crop| crop.document_id == document_id && crop.page == self.current_page)
+            .filter(|crop| {
+                point_in_rotated_bounds(
+                    position,
+                    norm_to_bounds(image, crop.effective_rect()),
+                    crop.transform.tilt_degrees,
+                )
+            })
+            .map(|crop| rect_area(crop.effective_rect()))
+            .min_by(f32::total_cmp);
         let mut best: Option<(u64, CropHandle, f32, f32)> = None;
 
         for crop in self.crops.iter().rev() {
@@ -45,7 +59,8 @@ impl CropScanApp {
                 continue;
             }
             for handle in CropHandle::ALL {
-                let center = crop_handle_center(crop_bounds, handle);
+                let center =
+                    rotated_handle_center(crop_bounds, crop.transform.tilt_degrees, handle);
                 let dx = x - center.x.as_f32();
                 let dy = y - center.y.as_f32();
                 if dx.abs() > HIT_RADIUS || dy.abs() > HIT_RADIUS {
@@ -70,12 +85,46 @@ impl CropScanApp {
         best.map(|(id, handle, _, _)| (id, handle))
     }
 
+    pub(super) fn crop_rotation_handle_at(&self, position: Point<Pixels>) -> Option<u64> {
+        let bounds = (*self.canvas_bounds.borrow())?;
+        let aspect = self.current_page_aspect()?;
+        let image = fit_bounds(bounds, aspect);
+        let document_id = self.current_document_id?;
+        const HIT_RADIUS: f32 = 12.0;
+        let mut best: Option<(u64, f32)> = None;
+
+        for crop in self.crops.iter().rev() {
+            if crop.document_id != document_id || crop.page != self.current_page {
+                continue;
+            }
+            let crop_bounds = norm_to_bounds(image, crop.effective_rect());
+            let center = rotation_handle_center(crop_bounds, crop.transform.tilt_degrees);
+            let dx = position.x.as_f32() - center.x.as_f32();
+            let dy = position.y.as_f32() - center.y.as_f32();
+            if dx.abs() > HIT_RADIUS || dy.abs() > HIT_RADIUS {
+                continue;
+            }
+            let distance = dx * dx + dy * dy;
+            if best.is_none_or(|(_, best_distance)| distance < best_distance) {
+                best = Some((crop.id, distance));
+            }
+        }
+        best.map(|(id, _)| id)
+    }
+
     pub(super) fn snap_targets(&self, exclude: Option<u64>) -> (Vec<f32>, Vec<f32>) {
         let mut xs = vec![0.0, 1.0];
         let mut ys = vec![0.0, 1.0];
         let Some(document_id) = self.current_document_id else {
             return (xs, ys);
         };
+        let Some(bounds) = *self.canvas_bounds.borrow() else {
+            return (xs, ys);
+        };
+        let Some(aspect) = self.current_page_aspect() else {
+            return (xs, ys);
+        };
+        let image = fit_bounds(bounds, aspect);
 
         for crop in &self.crops {
             if crop.document_id != document_id
@@ -84,11 +133,15 @@ impl CropScanApp {
             {
                 continue;
             }
-            let effective = crop.effective_rect();
-            xs.push(effective.x);
-            xs.push(effective.x + effective.w);
-            ys.push(effective.y);
-            ys.push(effective.y + effective.h);
+            let crop_bounds = norm_to_bounds(image, crop.effective_rect());
+            let visual = rotated_bounds(rotated_bounds_corners(
+                crop_bounds,
+                crop.transform.tilt_degrees,
+            ));
+            xs.push((visual.left() - image.left()).as_f32() / image.size.width.as_f32());
+            xs.push((visual.right() - image.left()).as_f32() / image.size.width.as_f32());
+            ys.push((visual.top() - image.top()).as_f32() / image.size.height.as_f32());
+            ys.push((visual.bottom() - image.top()).as_f32() / image.size.height.as_f32());
         }
         (xs, ys)
     }
@@ -129,7 +182,9 @@ impl CropScanApp {
     }
 
     pub(super) fn page_cursor(&self) -> CursorStyle {
-        if self.active_move.is_some() {
+        if self.active_rotate.is_some() || self.hover_rotate.is_some() {
+            CursorStyle::PointingHand
+        } else if self.active_move.is_some() {
             CursorStyle::ClosedHand
         } else if let Some(resize) = self.active_resize {
             resize.handle.cursor()
@@ -212,6 +267,7 @@ impl CropScanApp {
         document_id: u64,
         page: usize,
         rect: NormRect,
+        rotation_degrees: f32,
     ) -> Option<ThumbSource> {
         let image = if self.current_document_id == Some(document_id) && self.current_page == page {
             self.page_preview.as_ref().map(|preview| &preview.bitmap)
@@ -224,36 +280,153 @@ impl CropScanApp {
                 .filter(|preview| preview.document_id == document_id && preview.page == page)
                 .map(|preview| &preview.bitmap)
         })?;
-        thumbnail_source_from_image(image, rect)
+        thumbnail_source_from_image(image, rect, rotation_degrees)
+    }
+
+    pub(super) fn page_aspect_for(&self, document_id: u64, page: usize) -> Option<f32> {
+        self.documents
+            .iter()
+            .find(|document| document.id == document_id)
+            .and_then(|document| document.page_sizes.get(page))
+            .and_then(|(width, height)| (*width > 0.0 && *height > 0.0).then_some(width / height))
+            .or_else(|| {
+                self.selection_page_preview
+                    .as_ref()
+                    .filter(|preview| preview.document_id == document_id && preview.page == page)
+                    .map(|preview| {
+                        preview.bitmap.width() as f32 / preview.bitmap.height().max(1) as f32
+                    })
+            })
     }
 }
 
-pub(super) fn crop_handle_center(bounds: Bounds<Pixels>, handle: CropHandle) -> Point<Pixels> {
-    match handle {
-        CropHandle::TopLeft => Point::new(bounds.left(), bounds.top()),
-        CropHandle::Top => bounds.top_center(),
-        CropHandle::TopRight => bounds.top_right(),
-        CropHandle::Right => bounds.right_center(),
-        CropHandle::BottomRight => bounds.bottom_right(),
-        CropHandle::Bottom => bounds.bottom_center(),
-        CropHandle::BottomLeft => bounds.bottom_left(),
-        CropHandle::Left => bounds.left_center(),
-    }
+const ROTATION_HANDLE_OFFSET: f32 = 26.0;
+
+pub(super) fn rotated_bounds_corners(bounds: Bounds<Pixels>, degrees: f32) -> [Point<Pixels>; 4] {
+    let center = bounds.center();
+    let half_width = bounds.size.width.as_f32() / 2.0;
+    let half_height = bounds.size.height.as_f32() / 2.0;
+    let theta = degrees.to_radians();
+    let cos = theta.cos();
+    let sin = theta.sin();
+    let rotate = |x: f32, y: f32| {
+        Point::new(
+            px(center.x.as_f32() + x * cos - y * sin),
+            px(center.y.as_f32() + x * sin + y * cos),
+        )
+    };
+    [
+        rotate(-half_width, -half_height),
+        rotate(half_width, -half_height),
+        rotate(half_width, half_height),
+        rotate(-half_width, half_height),
+    ]
 }
 
-pub(super) fn paint_crop_handles(window: &mut Window, bounds: Bounds<Pixels>, color: Hsla) {
-    paint_handles(window, bounds, color, &CropHandle::ALL);
+pub(super) fn rotated_bounds(corners: [Point<Pixels>; 4]) -> Bounds<Pixels> {
+    let min_x = corners
+        .iter()
+        .map(|point| point.x.as_f32())
+        .fold(f32::INFINITY, f32::min);
+    let min_y = corners
+        .iter()
+        .map(|point| point.y.as_f32())
+        .fold(f32::INFINITY, f32::min);
+    let max_x = corners
+        .iter()
+        .map(|point| point.x.as_f32())
+        .fold(f32::NEG_INFINITY, f32::max);
+    let max_y = corners
+        .iter()
+        .map(|point| point.y.as_f32())
+        .fold(f32::NEG_INFINITY, f32::max);
+    Bounds::new(
+        Point::new(px(min_x), px(min_y)),
+        gpui::size(px(max_x - min_x), px(max_y - min_y)),
+    )
+}
+
+pub(super) fn point_in_rotated_bounds(
+    point: Point<Pixels>,
+    bounds: Bounds<Pixels>,
+    degrees: f32,
+) -> bool {
+    let center = bounds.center();
+    let dx = point.x.as_f32() - center.x.as_f32();
+    let dy = point.y.as_f32() - center.y.as_f32();
+    let theta = degrees.to_radians();
+    let cos = theta.cos();
+    let sin = theta.sin();
+    let local_x = dx * cos + dy * sin;
+    let local_y = -dx * sin + dy * cos;
+    local_x.abs() <= bounds.size.width.as_f32() / 2.0
+        && local_y.abs() <= bounds.size.height.as_f32() / 2.0
+}
+
+pub(super) fn rotated_handle_center(
+    bounds: Bounds<Pixels>,
+    degrees: f32,
+    handle: CropHandle,
+) -> Point<Pixels> {
+    let half_width = bounds.size.width.as_f32() / 2.0;
+    let half_height = bounds.size.height.as_f32() / 2.0;
+    let (x, y) = match handle {
+        CropHandle::TopLeft => (-half_width, -half_height),
+        CropHandle::Top => (0.0, -half_height),
+        CropHandle::TopRight => (half_width, -half_height),
+        CropHandle::Right => (half_width, 0.0),
+        CropHandle::BottomRight => (half_width, half_height),
+        CropHandle::Bottom => (0.0, half_height),
+        CropHandle::BottomLeft => (-half_width, half_height),
+        CropHandle::Left => (-half_width, 0.0),
+    };
+    rotated_point(bounds.center(), x, y, degrees)
+}
+
+pub(super) fn rotation_handle_center(bounds: Bounds<Pixels>, degrees: f32) -> Point<Pixels> {
+    rotated_point(
+        bounds.center(),
+        0.0,
+        -bounds.size.height.as_f32() / 2.0 - ROTATION_HANDLE_OFFSET,
+        degrees,
+    )
+}
+
+fn rotated_point(center: Point<Pixels>, x: f32, y: f32, degrees: f32) -> Point<Pixels> {
+    let theta = degrees.to_radians();
+    let cos = theta.cos();
+    let sin = theta.sin();
+    Point::new(
+        px(center.x.as_f32() + x * cos - y * sin),
+        px(center.y.as_f32() + x * sin + y * cos),
+    )
+}
+
+pub(super) fn paint_crop_handles(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    degrees: f32,
+    color: Hsla,
+) {
+    paint_handles(window, bounds, degrees, color, &CropHandle::ALL);
+    paint_rotation_handle(window, bounds, degrees, color);
 }
 
 pub(super) fn paint_selection_handles(window: &mut Window, bounds: Bounds<Pixels>, color: Hsla) {
-    paint_handles(window, bounds, color, &CropHandle::ALL);
+    paint_handles(window, bounds, 0.0, color, &CropHandle::ALL);
 }
 
-fn paint_handles(window: &mut Window, bounds: Bounds<Pixels>, color: Hsla, handles: &[CropHandle]) {
+fn paint_handles(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    degrees: f32,
+    color: Hsla,
+    handles: &[CropHandle],
+) {
     let size = px(10.0);
     let half = px(5.0);
     for &handle in handles {
-        let center = crop_handle_center(bounds, handle);
+        let center = rotated_handle_center(bounds, degrees, handle);
         let handle_bounds = Bounds::new(
             Point::new(center.x - half, center.y - half),
             gpui::size(size, size),
@@ -263,10 +436,50 @@ fn paint_handles(window: &mut Window, bounds: Bounds<Pixels>, color: Hsla, handl
     }
 }
 
+fn paint_rotation_handle(window: &mut Window, bounds: Bounds<Pixels>, degrees: f32, color: Hsla) {
+    let top = rotated_handle_center(bounds, degrees, CropHandle::Top);
+    let center = rotation_handle_center(bounds, degrees);
+    let mut line = PathBuilder::stroke(px(1.0));
+    line.move_to(top);
+    line.line_to(center);
+    if let Ok(path) = line.build() {
+        window.paint_path(path, color.opacity(0.85));
+    }
+
+    let radius = px(6.0);
+    let handle_bounds = Bounds::new(
+        Point::new(center.x - radius, center.y - radius),
+        gpui::size(radius * 2.0, radius * 2.0),
+    );
+    window.paint_quad(fill(handle_bounds, gpui::white()));
+    window.paint_quad(outline(handle_bounds, color, BorderStyle::Solid));
+}
+
 pub(super) fn rect_area(rect: NormRect) -> f32 {
     rect.w.max(0.0) * rect.h.max(0.0)
 }
 
+pub(super) fn innermost_rotated_crop_id(
+    crops: impl IntoIterator<Item = (u64, Bounds<Pixels>, f32, f32)>,
+    point: Point<Pixels>,
+) -> Option<u64> {
+    let mut best: Option<(u64, f32)> = None;
+    for (id, bounds, degrees, area) in crops {
+        if !point_in_rotated_bounds(point, bounds, degrees) {
+            continue;
+        }
+        let replace = match best {
+            None => true,
+            Some((best_id, best_area)) => area < best_area || (area == best_area && id > best_id),
+        };
+        if replace {
+            best = Some((id, area));
+        }
+    }
+    best.map(|(id, _)| id)
+}
+
+#[cfg(test)]
 pub(super) fn rect_contains_point(rect: NormRect, point: NormPoint) -> bool {
     point.x >= rect.x
         && point.x <= rect.x + rect.w
@@ -277,6 +490,7 @@ pub(super) fn rect_contains_point(rect: NormRect, point: NormPoint) -> bool {
 /// Picks the smallest rectangle containing the point, so a selection nested
 /// inside another one is the one that receives hover, resize, and right-click
 /// input. Ties go to the most recently created selection.
+#[cfg(test)]
 pub(super) fn innermost_crop_id(
     crops: impl IntoIterator<Item = (u64, NormRect)>,
     point: NormPoint,
@@ -329,6 +543,120 @@ pub(super) fn resized_rect(
         w: (x1 - x0).max(0.0),
         h: (y1 - y0).max(0.0),
     }
+}
+
+pub(super) fn resized_rotated_rect(
+    original: NormRect,
+    handle: CropHandle,
+    page_delta: NormPoint,
+    min_width: f32,
+    min_height: f32,
+    rotation_degrees: f32,
+    page_aspect: f32,
+) -> NormRect {
+    let local_delta = page_delta_to_local(page_delta, rotation_degrees, page_aspect);
+    resized_rotated_rect_local(
+        original,
+        handle,
+        local_delta,
+        min_width,
+        min_height,
+        rotation_degrees,
+        page_aspect,
+    )
+}
+
+fn page_delta_to_local(
+    page_delta: NormPoint,
+    rotation_degrees: f32,
+    page_aspect: f32,
+) -> NormPoint {
+    let aspect = if page_aspect.is_finite() && page_aspect > 0.0 {
+        page_aspect
+    } else {
+        1.0
+    };
+    let theta = rotation_degrees.to_radians();
+    let cos = theta.cos();
+    let sin = theta.sin();
+    let dx = page_delta.x;
+    let dy = page_delta.y / aspect;
+    NormPoint {
+        x: dx * cos + dy * sin,
+        y: (-dx * sin + dy * cos) * aspect,
+    }
+}
+
+/// Resizes a rotated selection using a delta expressed in the selection's own
+/// (unrotated) axes. The opposite edge stays fixed in page space.
+pub(super) fn resized_rotated_rect_local(
+    original: NormRect,
+    handle: CropHandle,
+    local_delta: NormPoint,
+    min_width: f32,
+    min_height: f32,
+    rotation_degrees: f32,
+    page_aspect: f32,
+) -> NormRect {
+    if rotation_degrees.abs() < 0.01 {
+        return resized_rect(original, handle, local_delta, min_width, min_height);
+    }
+    if original.w <= 0.0 || original.h <= 0.0 {
+        return original;
+    }
+    let aspect = if page_aspect.is_finite() && page_aspect > 0.0 {
+        page_aspect
+    } else {
+        1.0
+    };
+
+    // Work with a page width of 1 so the selection's pixel height is h/aspect.
+    let width = original.w;
+    let height = original.h / aspect;
+    let dx = local_delta.x;
+    let dy = local_delta.y / aspect;
+    let min_width = min_width.max(0.0);
+    let min_height = (min_height / aspect).max(0.0);
+
+    let mut left = 0.0;
+    let mut right = width;
+    let mut top = 0.0;
+    let mut bottom = height;
+    if handle.moves_left() {
+        left = dx.min(right - min_width);
+    }
+    if handle.moves_right() {
+        right = (width + dx).max(left + min_width);
+    }
+    if handle.moves_top() {
+        top = dy.min(bottom - min_height);
+    }
+    if handle.moves_bottom() {
+        bottom = (height + dy).max(top + min_height);
+    }
+
+    let new_width = (right - left).max(min_width);
+    let new_height = (bottom - top).max(min_height);
+    let local_center_x = (left + right) / 2.0 - width / 2.0;
+    let local_center_y = (top + bottom) / 2.0 - height / 2.0;
+    let theta = rotation_degrees.to_radians();
+    let cos = theta.cos();
+    let sin = theta.sin();
+    let page_center_x = local_center_x * cos - local_center_y * sin;
+    let page_center_y = local_center_x * sin + local_center_y * cos;
+
+    let center_x = original.x + original.w / 2.0 + page_center_x;
+    let center_y = original.y + original.h / 2.0 + page_center_y * aspect;
+    let new_height = new_height * aspect;
+    moved_rect(
+        NormRect {
+            x: center_x - new_width / 2.0,
+            y: center_y - new_height / 2.0,
+            w: new_width,
+            h: new_height,
+        },
+        NormPoint::default(),
+    )
 }
 
 pub(super) fn moved_rect(original: NormRect, delta: NormPoint) -> NormRect {
@@ -481,4 +809,55 @@ pub(super) fn snapped_moved_rect(rect: NormRect, snap: SnapLines<'_>) -> NormRec
             y: delta_y,
         },
     )
+}
+
+pub(super) fn pointer_angle(center: Point<Pixels>, position: Point<Pixels>) -> f32 {
+    let dx = position.x.as_f32() - center.x.as_f32();
+    let dy = position.y.as_f32() - center.y.as_f32();
+    dy.atan2(dx).to_degrees()
+}
+
+pub(super) fn angle_delta(from: f32, to: f32) -> f32 {
+    let mut delta = to - from;
+    while delta > 180.0 {
+        delta -= 360.0;
+    }
+    while delta <= -180.0 {
+        delta += 360.0;
+    }
+    delta
+}
+
+pub(super) fn normalise_degrees(degrees: f32) -> f32 {
+    if !degrees.is_finite() {
+        return 0.0;
+    }
+    let mut degrees = degrees % 360.0;
+    if degrees > 180.0 {
+        degrees -= 360.0;
+    } else if degrees <= -180.0 {
+        degrees += 360.0;
+    }
+    (degrees * 10.0).round() / 10.0
+}
+
+pub(super) fn local_delta_to_page(
+    local_delta: NormPoint,
+    rotation_degrees: f32,
+    page_aspect: f32,
+) -> NormPoint {
+    let aspect = if page_aspect.is_finite() && page_aspect > 0.0 {
+        page_aspect
+    } else {
+        1.0
+    };
+    let theta = rotation_degrees.to_radians();
+    let cos = theta.cos();
+    let sin = theta.sin();
+    let lx = local_delta.x;
+    let ly = local_delta.y / aspect;
+    NormPoint {
+        x: lx * cos - ly * sin,
+        y: (lx * sin + ly * cos) * aspect,
+    }
 }

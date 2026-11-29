@@ -70,6 +70,7 @@ impl CropScanApp {
                     page: crop.page,
                     rect: crop.effective_rect(),
                     transform: crop.render_transform(),
+                    rotation: crop.transform.tilt_degrees,
                     buffer_name: buffer.name.clone(),
                 })
             })
@@ -157,11 +158,10 @@ pub(super) fn save_crops(
         // whole page and throw most of it away. Multiple crops still share one
         // page render, which avoids decoding the page once per crop.
         if let [job] = page_jobs.as_slice() {
-            match pdf::render_page_selection(bytes, page, SAVE_SCALE, job.rect, 1.0).and_then(
-                |(bitmap, selection_width, selection_height)| {
+            match pdf::render_page_selection(bytes, page, SAVE_SCALE, job.rect, job.rotation)
+                .and_then(|(bitmap, selection_width, selection_height)| {
                     Ok((bitmap.to_rgba_image()?, selection_width, selection_height))
-                },
-            ) {
+                }) {
                 Ok((crop, selection_width, selection_height)) => save_crop(
                     crop,
                     selection_width,
@@ -201,14 +201,15 @@ pub(super) fn save_crops(
                 ));
                 continue;
             }
-            let crop = image::imageops::crop_imm(
-                &page_image,
-                selection.x,
-                selection.y,
-                selection.width,
-                selection.height,
-            )
-            .to_image();
+            let region = rotated_pixel_region(selection, job.rotation);
+            let Some(crop) = crop_region_with_white(&page_image, region) else {
+                report.errors.push(format!(
+                    "crop {} on page {}: empty crop",
+                    job.crop_id,
+                    page + 1
+                ));
+                continue;
+            };
             save_crop(
                 crop,
                 selection.width,

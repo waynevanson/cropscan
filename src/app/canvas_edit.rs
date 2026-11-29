@@ -16,7 +16,8 @@ impl CropScanApp {
             return;
         }
 
-        let Some(thumb_source) = self.make_thumbnail_source(document_id, self.current_page, rect)
+        let Some(thumb_source) =
+            self.make_thumbnail_source(document_id, self.current_page, rect, 0.0)
         else {
             self.status = "Could not extract that region from the rendered page.".into();
             cx.notify();
@@ -83,8 +84,17 @@ impl CropScanApp {
                 y: position.y - resize.start.y,
             };
             let (min_width, min_height) = self.minimum_crop_fraction();
-            let rect = resized_rect(resize.original, resize.handle, delta, min_width, min_height);
-            resize.current = if shift {
+            let page_aspect = self.current_page_aspect().unwrap_or(1.0);
+            let rect = resized_rotated_rect(
+                resize.original,
+                resize.handle,
+                delta,
+                min_width,
+                min_height,
+                resize.rotation,
+                page_aspect,
+            );
+            resize.current = if shift && resize.rotation.abs() < 0.01 {
                 let (xs, ys) = self.snap_targets(Some(resize.crop_id));
                 let (threshold_x, threshold_y) = self.snap_thresholds();
                 snapped_resized_rect(
@@ -127,8 +137,9 @@ impl CropScanApp {
         }
 
         let (document_id, page_number) = (self.crops[index].document_id, self.crops[index].page);
+        let rotation = self.crops[index].transform.tilt_degrees;
         let Some(thumb_source) =
-            self.make_thumbnail_source(document_id, page_number, resize.current)
+            self.make_thumbnail_source(document_id, page_number, resize.current, rotation)
         else {
             self.status = "Could not extract that region from the rendered page.".into();
             cx.notify();
@@ -187,8 +198,9 @@ impl CropScanApp {
         let page = self.crops[index].page;
 
         let (document_id, page_number) = (self.crops[index].document_id, self.crops[index].page);
+        let rotation = self.crops[index].transform.tilt_degrees;
         let Some(thumb_source) =
-            self.make_thumbnail_source(document_id, page_number, moving.current)
+            self.make_thumbnail_source(document_id, page_number, moving.current, rotation)
         else {
             self.status = "Could not extract that region from the rendered page.".into();
             cx.notify();
@@ -203,6 +215,77 @@ impl CropScanApp {
         self.detail_loading = None;
         self.rebuild_crop_thumbnail(moving.crop_id);
         self.status = format!("Moved the selection on page {}.", page + 1);
+        self.mark_dirty(cx);
+    }
+
+    pub(super) fn update_crop_rotate(
+        &mut self,
+        rotate: CropRotate,
+        position: Point<Pixels>,
+        shift: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(bounds) = *self.canvas_bounds.borrow() else {
+            return;
+        };
+        let Some(aspect) = self.current_page_aspect() else {
+            return;
+        };
+        let Some(crop) = self.crops.iter().find(|crop| crop.id == rotate.crop_id) else {
+            return;
+        };
+        let crop_bounds = norm_to_bounds(fit_bounds(bounds, aspect), crop.effective_rect());
+        let center = crop_bounds.center();
+        let mut degrees = rotate.original_degrees
+            + angle_delta(rotate.start_angle, pointer_angle(center, position));
+        if shift {
+            degrees = (degrees / 15.0).round() * 15.0;
+        }
+        degrees = normalise_degrees(degrees);
+        self.set_crop_rotation(rotate.crop_id, degrees, cx);
+    }
+
+    pub(super) fn set_crop_rotation(&mut self, id: u64, degrees: f32, cx: &mut Context<Self>) {
+        let Some(index) = self.crops.iter().position(|crop| crop.id == id) else {
+            return;
+        };
+        if (self.crops[index].transform.tilt_degrees - degrees).abs() < 0.01 {
+            return;
+        }
+        self.crops[index].transform.tilt_degrees = degrees;
+        let (document_id, page) = (self.crops[index].document_id, self.crops[index].page);
+        let rect = self.crops[index].effective_rect();
+        if let Some(thumb_source) = self.make_thumbnail_source(document_id, page, rect, degrees) {
+            self.crops[index].thumb_source = Some(thumb_source);
+        }
+        self.rebuild_crop_thumbnail(id);
+        cx.notify();
+    }
+
+    pub(super) fn finish_crop_rotate(&mut self, cancel: bool, cx: &mut Context<Self>) {
+        let Some(rotate) = self.active_rotate.take() else {
+            return;
+        };
+        self.hover_rotate = None;
+        if cancel {
+            self.set_crop_rotation(rotate.crop_id, rotate.original_degrees, cx);
+            self.status =
+                "Rotation cancelled: the selection returned to its previous angle.".into();
+            cx.notify();
+            return;
+        }
+
+        let degrees = self
+            .crops
+            .iter()
+            .find(|crop| crop.id == rotate.crop_id)
+            .map(|crop| crop.transform.tilt_degrees)
+            .unwrap_or(0.0);
+        self.detail_cache.remove(rotate.crop_id);
+        self.detail_generation += 1;
+        self.detail_loading = None;
+        self.finish_zone_edit(rotate.crop_id, cx);
+        self.status = format!("Selection rotated to {:+.0} degrees.", degrees);
         self.mark_dirty(cx);
     }
 }

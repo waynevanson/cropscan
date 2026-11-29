@@ -56,7 +56,8 @@ impl CropScanApp {
 
         self.crops[index].transform.zoom = actual_zoom;
         let (document_id, page) = (self.crops[index].document_id, self.crops[index].page);
-        let thumb_source = self.make_thumbnail_source(document_id, page, effective);
+        let rotation = self.crops[index].transform.tilt_degrees;
+        let thumb_source = self.make_thumbnail_source(document_id, page, effective, rotation);
         self.crops[index].thumb_source = thumb_source;
         self.rebuild_crop_thumbnail(id);
         cx.notify();
@@ -133,16 +134,14 @@ impl CropScanApp {
         };
         let width = bounds.size.width.as_f32().max(1.0);
         let fraction = ((position.x - bounds.left()).as_f32() / width).clamp(0.0, 1.0);
-        let degrees = (-45.0 + fraction * 90.0).round();
-        let Some(crop) = self.crops.iter_mut().find(|crop| crop.id == id) else {
+        let degrees = normalise_degrees(-179.9 + fraction * 359.8);
+        let Some(crop) = self.crops.iter().find(|crop| crop.id == id) else {
             return;
         };
-        if (crop.transform.tilt_degrees - degrees).abs() < 0.5 {
+        if (crop.transform.tilt_degrees - degrees).abs() < 0.1 {
             return;
         }
-        crop.transform.tilt_degrees = degrees;
-        self.rebuild_crop_thumbnail(id);
-        cx.notify();
+        self.set_crop_rotation(id, degrees, cx);
     }
 
     pub(super) fn finish_tilt_drag(&mut self, cx: &mut Context<Self>) {
@@ -155,8 +154,11 @@ impl CropScanApp {
             .find(|crop| crop.id == id)
             .map(|crop| crop.transform.tilt_degrees)
             .unwrap_or(0.0);
-        self.refresh_detail();
-        self.status = format!("Selection tilt set to {tilt:+.0} degrees.");
+        self.detail_cache.remove(id);
+        self.detail_generation += 1;
+        self.detail_loading = None;
+        self.finish_zone_edit(id, cx);
+        self.status = format!("Selection rotated to {tilt:+.0} degrees.");
         self.mark_dirty(cx);
     }
 
@@ -178,7 +180,10 @@ impl CropScanApp {
         crop.transform.quarter_turns = 0;
         crop.transform.tilt_degrees = 0.0;
         self.rebuild_crop_thumbnail(id);
-        self.refresh_detail();
+        self.detail_cache.remove(id);
+        self.detail_generation += 1;
+        self.detail_loading = None;
+        self.finish_zone_edit(id, cx);
         self.status = "Reset the selection transformations.".into();
         self.mark_dirty(cx);
     }

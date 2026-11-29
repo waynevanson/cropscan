@@ -102,7 +102,13 @@ impl CropScanApp {
                     .crops
                     .iter()
                     .find(|crop| crop.id == id)
-                    .and_then(|crop| thumbnail_source_from_image(&image, crop.effective_rect()));
+                    .and_then(|crop| {
+                        thumbnail_source_from_image(
+                            &image,
+                            crop.effective_rect(),
+                            crop.transform.tilt_degrees,
+                        )
+                    });
                 let render = render_image(image.clone());
                 this.selection_page_preview = Some(SelectionPagePreview {
                     document_id,
@@ -153,6 +159,7 @@ impl CropScanApp {
             return;
         };
         let (document_id, page, rect) = (crop.document_id, crop.page, crop.effective_rect());
+        let rotation = crop.transform.tilt_degrees;
         let Some(bytes) = self
             .documents
             .iter()
@@ -168,7 +175,7 @@ impl CropScanApp {
                 .background_executor()
                 .spawn(async move {
                     let (bitmap, selection_width, selection_height) =
-                        pdf::render_page_selection(&bytes, page, SAVE_SCALE, rect, 1.0)?;
+                        pdf::render_page_selection(&bytes, page, SAVE_SCALE, rect, rotation)?;
                     Ok::<_, anyhow::Error>((
                         bitmap.to_rgba_image()?,
                         selection_width,

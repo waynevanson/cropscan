@@ -117,7 +117,7 @@ impl CropScanApp {
         };
 
         let zoom_fraction = ((transform.zoom - MIN_ZOOM) / (MAX_ZOOM - MIN_ZOOM)).clamp(0.0, 1.0);
-        let tilt_fraction = ((transform.tilt_degrees + 45.0) / 90.0).clamp(0.0, 1.0);
+        let tilt_fraction = ((transform.tilt_degrees + 180.0) / 360.0).clamp(0.0, 1.0);
         let zoom_slider = slider_track(self.zoom_slider_bounds.clone(), zoom_fraction, *theme);
         let tilt_slider = slider_track(self.tilt_slider_bounds.clone(), tilt_fraction, *theme);
 
@@ -273,7 +273,7 @@ impl CropScanApp {
                                 .w(px(72.0))
                                 .text_xs()
                                 .text_color(theme.muted)
-                                .child("Tilt"),
+                                .child("Angle"),
                         )
                         .child(
                             div()

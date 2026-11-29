@@ -43,9 +43,12 @@ fn rotation_swaps_dimensions() {
 }
 
 #[test]
-fn tilt_keeps_the_canvas_size_and_only_uses_source_pixels() {
-    let image = RgbaImage::from_pixel(30, 20, Rgba([1, 2, 3, 255]));
-    let tilted = apply_transform_with_focus(
+fn rotation_straightens_a_rotated_selection_without_exposing_white() {
+    // The source contains the selection plus context, as the thumbnail and
+    // export pipelines provide. Undoing the rotation must only sample real
+    // source pixels from the centre.
+    let image = RgbaImage::from_pixel(60, 40, Rgba([1, 2, 3, 255]));
+    let rotated = apply_transform_with_focus(
         image,
         Transform {
             quarter_turns: 0,
@@ -55,8 +58,8 @@ fn tilt_keeps_the_canvas_size_and_only_uses_source_pixels() {
         30,
         20,
     );
-    assert_eq!(tilted.dimensions(), (30, 20));
-    assert!(tilted.pixels().all(|pixel| *pixel == Rgba([1, 2, 3, 255])));
+    assert_eq!(rotated.dimensions(), (30, 20));
+    assert!(rotated.pixels().all(|pixel| *pixel == Rgba([1, 2, 3, 255])));
 }
 
 #[test]
@@ -147,4 +150,32 @@ fn zooming_out_uses_context_and_preserves_selection_size() {
         8,
     );
     assert_eq!(zoomed.dimensions(), (8, 8));
+}
+
+#[test]
+fn rotated_pixel_region_is_the_axis_aligned_rotated_bounds() {
+    let rect = PixelRect {
+        x: 10,
+        y: 20,
+        width: 40,
+        height: 20,
+    };
+    assert_eq!(
+        rotated_pixel_region(rect, 0.0),
+        PixelRegion {
+            x: 10,
+            y: 20,
+            width: 40,
+            height: 20,
+        }
+    );
+    assert_eq!(
+        rotated_pixel_region(rect, 90.0),
+        PixelRegion {
+            x: 20,
+            y: 10,
+            width: 20,
+            height: 40,
+        }
+    );
 }

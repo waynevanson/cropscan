@@ -129,76 +129,36 @@ pub(super) fn selection_page_bounds(
     ))
 }
 
-/// Draws the tilted rectangle produced by the selection's tilt transform. The
-/// rectangle is scaled to fit inside the selection's axis-aligned page bounds,
-/// matching `apply_tilt`.
-pub(super) fn paint_tilt_rect(
+/// Draws a rotated selection rectangle. The selection is stored as an
+/// unrotated rectangle plus an angle; both the fill and the outline follow the
+/// rotation so there is no separate tilt box inside an axis-aligned box.
+pub(super) fn paint_rotated_rect(
     window: &mut Window,
     bounds: Bounds<Pixels>,
-    quarter_turns: u8,
     degrees: f32,
     color: Hsla,
+    fill_opacity: f32,
+    stroke_opacity: f32,
 ) {
-    if degrees.abs() < 0.01 {
-        return;
-    }
-    let width = bounds.size.width.as_f32();
-    let height = bounds.size.height.as_f32();
-    if width <= 0.0 || height <= 0.0 {
-        return;
-    }
-
-    // Tilt is applied after quarter turns, so the overlay angle and the base
-    // rectangle both need to follow the selection's rotation. The viewer shows
-    // the tilt with the opposite sign from the page-space overlay.
-    let turns = quarter_turns % 4;
-    let theta = turns as f32 * std::f32::consts::FRAC_PI_2 - degrees.to_radians();
-    let (base_width, base_height) = if turns.is_multiple_of(2) {
-        (width, height)
-    } else {
-        (height, width)
-    };
-    let cos = theta.cos().abs();
-    let sin = theta.sin().abs();
-    let max_scale_x = width / (base_width * cos + base_height * sin);
-    let max_scale_y = height / (base_width * sin + base_height * cos);
-    let scale = max_scale_x.min(max_scale_y).min(1.0) * 0.999;
-    let half_width = base_width * scale / 2.0;
-    let half_height = base_height * scale / 2.0;
-    let center = bounds.center();
-    let cos = theta.cos();
-    let sin = theta.sin();
-    let rotate = |x: f32, y: f32| {
-        Point::new(
-            px(center.x.as_f32() + x * cos - y * sin),
-            px(center.y.as_f32() + x * sin + y * cos),
-        )
-    };
-    let corners = [
-        rotate(-half_width, -half_height),
-        rotate(half_width, -half_height),
-        rotate(half_width, half_height),
-        rotate(-half_width, half_height),
-    ];
-
-    let mut fill = PathBuilder::fill();
-    fill.move_to(corners[0]);
+    let corners = rotated_bounds_corners(bounds, degrees);
+    let mut fill_path = PathBuilder::fill();
+    fill_path.move_to(corners[0]);
     for corner in &corners[1..] {
-        fill.line_to(*corner);
+        fill_path.line_to(*corner);
     }
-    fill.close();
-    if let Ok(path) = fill.build() {
-        window.paint_path(path, color.opacity(0.08));
+    fill_path.close();
+    if let Ok(path) = fill_path.build() {
+        window.paint_path(path, color.opacity(fill_opacity));
     }
 
-    let mut stroke = PathBuilder::stroke(px(1.0));
-    stroke.move_to(corners[0]);
+    let mut stroke_path = PathBuilder::stroke(px(1.0));
+    stroke_path.move_to(corners[0]);
     for corner in &corners[1..] {
-        stroke.line_to(*corner);
+        stroke_path.line_to(*corner);
     }
-    stroke.close();
-    if let Ok(path) = stroke.build() {
-        window.paint_path(path, color.opacity(0.85));
+    stroke_path.close();
+    if let Ok(path) = stroke_path.build() {
+        window.paint_path(path, color.opacity(stroke_opacity));
     }
 }
 
@@ -213,6 +173,7 @@ pub(super) fn render_image(mut image: RgbaImage) -> Arc<RenderImage> {
 pub(super) fn thumbnail_source_from_image(
     image: &RgbaImage,
     rect: NormRect,
+    rotation_degrees: f32,
 ) -> Option<ThumbSource> {
     let (page_width, page_height) = image.dimensions();
     let selection = rect.pixel_rect(page_width, page_height);
@@ -220,23 +181,19 @@ pub(super) fn thumbnail_source_from_image(
         return None;
     }
 
-    let longest = selection.width.max(selection.height);
+    // The stored rectangle is unrotated. Keep the rotated selection's bounding
+    // box so the transform can undo the rotation without running out of pixels.
+    let region = rotated_pixel_region(selection, rotation_degrees);
+    let region_image = crop_region_with_white(image, region)?;
+    let longest = region.width.max(region.height).max(1);
     let scale = (THUMBNAIL_SIDE as f32 / longest as f32).min(1.0);
-    let width = ((selection.width as f32 * scale).round() as u32).max(1);
-    let height = ((selection.height as f32 * scale).round() as u32).max(1);
-    let region = image::imageops::crop_imm(
-        image,
-        selection.x,
-        selection.y,
-        selection.width,
-        selection.height,
-    )
-    .to_image();
-    let resized = if width == selection.width && height == selection.height {
-        region
+    let width = ((region.width as f32 * scale).round() as u32).max(1);
+    let height = ((region.height as f32 * scale).round() as u32).max(1);
+    let resized = if width == region.width && height == region.height {
+        region_image
     } else {
         image::imageops::resize(
-            &region,
+            &region_image,
             width,
             height,
             image::imageops::FilterType::Triangle,
@@ -247,8 +204,12 @@ pub(super) fn thumbnail_source_from_image(
     }
 
     Some(ThumbSource {
-        selection_width: resized.width(),
-        selection_height: resized.height(),
+        selection_width: ((selection.width as f32 * scale).round() as u32)
+            .max(1)
+            .min(resized.width()),
+        selection_height: ((selection.height as f32 * scale).round() as u32)
+            .max(1)
+            .min(resized.height()),
         image: Arc::new(resized),
     })
 }

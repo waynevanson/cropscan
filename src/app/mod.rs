@@ -20,7 +20,7 @@ use smallvec::smallvec;
 
 use crate::model::{
     BufferSection, Crop, MAX_ZOOM, MIN_ZOOM, NormPoint, NormRect, ThumbSource, Transform,
-    apply_transform_with_focus, zoomed_rect,
+    apply_transform_with_focus, crop_region_with_white, rotated_pixel_region, zoomed_rect,
 };
 use crate::pdf::{self, PageBitmap};
 use crate::project::{self, ProjectDocumentSnapshot, ProjectSelection, ProjectSnapshot};
@@ -157,6 +157,14 @@ struct CropResize {
     original: NormRect,
     current: NormRect,
     out_of_bounds: bool,
+    rotation: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct CropRotate {
+    crop_id: u64,
+    start_angle: f32,
+    original_degrees: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -248,6 +256,7 @@ struct SelectionResize {
     effective: NormRect,
     image_aspect: f32,
     quarter_turns: u8,
+    rotation: f32,
 }
 
 #[derive(Clone)]
@@ -258,6 +267,7 @@ struct SaveJob {
     page: usize,
     rect: NormRect,
     transform: Transform,
+    rotation: f32,
     buffer_name: String,
 }
 
@@ -316,7 +326,9 @@ pub struct CropScanApp {
     pending_drag: Option<DragSelection>,
     active_resize: Option<CropResize>,
     active_move: Option<CropMove>,
+    active_rotate: Option<CropRotate>,
     hover_handle: Option<(u64, CropHandle)>,
+    hover_rotate: Option<u64>,
     hover_crop: Option<u64>,
     context_menu: Option<CanvasContextMenu>,
     canvas_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,

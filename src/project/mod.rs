@@ -390,7 +390,13 @@ fn sanitized_transform(transform: Transform) -> Transform {
     Transform {
         quarter_turns: transform.quarter_turns % 4,
         tilt_degrees: if transform.tilt_degrees.is_finite() {
-            transform.tilt_degrees.clamp(-45.0, 45.0).round()
+            let mut degrees = transform.tilt_degrees % 360.0;
+            if degrees > 180.0 {
+                degrees -= 360.0;
+            } else if degrees <= -180.0 {
+                degrees += 360.0;
+            }
+            (degrees * 10.0).round() / 10.0
         } else {
             0.0
         },

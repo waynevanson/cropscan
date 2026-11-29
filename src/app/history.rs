@@ -143,7 +143,9 @@ impl CropScanApp {
         self.pending_drag = None;
         self.active_resize = None;
         self.active_move = None;
+        self.active_rotate = None;
         self.hover_handle = None;
+        self.hover_rotate = None;
         self.hover_crop = None;
         self.context_menu = None;
         self.tilt_drag_crop = None;

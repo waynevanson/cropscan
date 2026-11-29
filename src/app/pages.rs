@@ -26,7 +26,9 @@ impl CropScanApp {
             self.pending_drag = None;
             self.active_resize = None;
             self.active_move = None;
+            self.active_rotate = None;
             self.hover_handle = None;
+            self.hover_rotate = None;
             self.hover_crop = None;
             self.context_menu = None;
             cx.notify();
@@ -49,7 +51,9 @@ impl CropScanApp {
         self.pending_drag = None;
         self.active_resize = None;
         self.active_move = None;
+        self.active_rotate = None;
         self.hover_handle = None;
+        self.hover_rotate = None;
         self.hover_crop = None;
         self.context_menu = None;
         cx.notify();
@@ -111,7 +115,11 @@ impl CropScanApp {
             if crop.document_id == document_id
                 && crop.page == page
                 && crop.thumb_source.is_none()
-                && let Some(source) = thumbnail_source_from_image(image, crop.effective_rect())
+                && let Some(source) = thumbnail_source_from_image(
+                    image,
+                    crop.effective_rect(),
+                    crop.transform.tilt_degrees,
+                )
             {
                 crop.thumb_source = Some(source);
                 changed_buffers.push(crop.buffer);

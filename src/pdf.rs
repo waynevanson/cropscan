@@ -12,7 +12,7 @@ use hayro::vello_cpu::{Pixmap, RasterizerSettings, RenderContext, Resources, Tar
 use hayro::{PixmapSettings, RenderCache, RenderSettings, render, render_into};
 use image::RgbaImage;
 
-use crate::model::{NormRect, PixelRect, expand_pixel_rect};
+use crate::model::{NormRect, PixelRegion, rotated_pixel_region};
 
 /// A rendered PDF page in unpremultiplied RGBA order.
 #[derive(Clone)]
@@ -103,7 +103,7 @@ pub fn render_page_selection(
     page_index: usize,
     scale: f32,
     rect: NormRect,
-    context_factor: f32,
+    rotation_degrees: f32,
 ) -> Result<(PageBitmap, u32, u32)> {
     let pdf =
         Pdf::new(bytes.clone()).map_err(|err| anyhow::anyhow!("not a readable PDF ({err:?})"))?;
@@ -114,17 +114,23 @@ pub fn render_page_selection(
 
     let (page_width, page_height) = pixel_size(page.render_dimensions(), scale);
     let selection = rect.pixel_rect(page_width, page_height);
-    let expanded = expand_pixel_rect(selection, page_width, page_height, context_factor);
-    let bitmap = render_page_region_inner(page, scale, expanded)?;
+    let region = rotated_pixel_region(selection, rotation_degrees);
+    let bitmap = render_page_region_inner(page, scale, region)?;
     Ok((bitmap, selection.width, selection.height))
 }
 
-fn render_page_region_inner(page: &Page<'_>, scale: f32, region: PixelRect) -> Result<PageBitmap> {
+fn render_page_region_inner(
+    page: &Page<'_>,
+    scale: f32,
+    region: PixelRegion,
+) -> Result<PageBitmap> {
     if region.width == 0 || region.height == 0 {
         bail!("the region does not cover any pixels");
     }
+    let width = u16::try_from(region.width).context("the selection is too wide to render")?;
+    let height = u16::try_from(region.height).context("the selection is too tall to render")?;
 
-    let mut ctx = RenderContext::new(region.width as u16, region.height as u16);
+    let mut ctx = RenderContext::new(width, height);
     let transform = Affine::translate((-f64::from(region.x), -f64::from(region.y)))
         * Affine::scale_non_uniform(scale as f64, scale as f64)
         * page.initial_transform(true).to_kurbo();

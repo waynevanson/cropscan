@@ -57,7 +57,7 @@ impl CropScanApp {
         const HIT_RADIUS: f32 = 12.0;
         let mut best: Option<(CropHandle, f32)> = None;
         for handle in CropHandle::ALL {
-            let center = crop_handle_center(image_bounds, handle);
+            let center = rotated_handle_center(image_bounds, 0.0, handle);
             let dx = position.x.as_f32() - center.x.as_f32();
             let dy = position.y.as_f32() - center.y.as_f32();
             if dx.abs() > HIT_RADIUS || dy.abs() > HIT_RADIUS {
@@ -97,6 +97,7 @@ impl CropScanApp {
         let detail_aspect = size.width.0 as f32 / size.height.0 as f32;
         let image_aspect = detail_aspect;
         let quarter_turns = crop.transform.quarter_turns;
+        let rotation = crop.transform.tilt_degrees;
         self.selection_pan = None;
         self.selection_handle_hover = Some(handle);
         self.selection_resize = Some(SelectionResize {
@@ -107,6 +108,7 @@ impl CropScanApp {
             effective: crop.effective_rect(),
             image_aspect,
             quarter_turns,
+            rotation,
         });
         self.status = "Drag an edge or corner to resize the selection within the PDF page.".into();
         cx.notify();
@@ -139,16 +141,21 @@ impl CropScanApp {
             resize.effective.h,
         );
         let (min_width, min_height) = self.minimum_crop_fraction();
-        let rect = resized_rect(
+        let Some(index) = self.crops.iter().position(|crop| crop.id == resize.crop_id) else {
+            return;
+        };
+        let page_aspect = self
+            .page_aspect_for(self.crops[index].document_id, self.crops[index].page)
+            .unwrap_or(1.0);
+        let rect = resized_rotated_rect_local(
             resize.effective,
             resize.page_handle,
             delta,
             min_width,
             min_height,
+            resize.rotation,
+            page_aspect,
         );
-        let Some(index) = self.crops.iter().position(|crop| crop.id == resize.crop_id) else {
-            return;
-        };
         if self.crops[index].rect == rect && (self.crops[index].transform.zoom - 1.0).abs() < 0.0001
         {
             return;
@@ -161,8 +168,11 @@ impl CropScanApp {
             && self.crops[index].transform.quarter_turns.is_multiple_of(4)
             && self.page_render_for(document_id, page).is_some();
         if !fast_preview {
-            let thumb_source = self.make_thumbnail_source(document_id, page, rect);
-            self.crops[index].thumb_source = thumb_source;
+            let rotation = self.crops[index].transform.tilt_degrees;
+            let thumb_source = self.make_thumbnail_source(document_id, page, rect, rotation);
+            if let Some(thumb_source) = thumb_source {
+                self.crops[index].thumb_source = Some(thumb_source);
+            }
             self.rebuild_crop_thumbnail(resize.crop_id);
         }
         cx.notify();
@@ -177,7 +187,12 @@ impl CropScanApp {
             return;
         };
         let effective = crop.effective_rect();
-        let thumb_source = self.make_thumbnail_source(crop.document_id, crop.page, effective);
+        let thumb_source = self.make_thumbnail_source(
+            crop.document_id,
+            crop.page,
+            effective,
+            crop.transform.tilt_degrees,
+        );
         if let Some(crop) = self.crops.iter_mut().find(|crop| crop.id == resize.crop_id) {
             crop.thumb_source = thumb_source;
         }
@@ -210,13 +225,18 @@ impl CropScanApp {
             return;
         };
         let turns = self.crops[index].transform.quarter_turns;
-        let delta = selection_pan_delta(
+        let rotation = self.crops[index].transform.tilt_degrees;
+        let local_delta = selection_pan_delta(
             turns,
             fraction_x,
             fraction_y,
             pan.effective.w,
             pan.effective.h,
         );
+        let page_aspect = self
+            .page_aspect_for(self.crops[index].document_id, self.crops[index].page)
+            .unwrap_or(1.0);
+        let delta = local_delta_to_page(local_delta, rotation, page_aspect);
         let moved_effective = moved_rect(pan.effective, delta);
         let applied = NormPoint {
             x: moved_effective.x - pan.effective.x,
@@ -234,8 +254,11 @@ impl CropScanApp {
             && self.page_render_for(document_id, page).is_some();
         if !fast_preview {
             let effective = self.crops[index].effective_rect();
-            let thumb_source = self.make_thumbnail_source(document_id, page, effective);
-            self.crops[index].thumb_source = thumb_source;
+            let rotation = self.crops[index].transform.tilt_degrees;
+            let thumb_source = self.make_thumbnail_source(document_id, page, effective, rotation);
+            if let Some(thumb_source) = thumb_source {
+                self.crops[index].thumb_source = Some(thumb_source);
+            }
             self.rebuild_crop_thumbnail(pan.crop_id);
         }
         cx.notify();
@@ -249,7 +272,12 @@ impl CropScanApp {
             return;
         };
         let effective = crop.effective_rect();
-        let thumb_source = self.make_thumbnail_source(crop.document_id, crop.page, effective);
+        let thumb_source = self.make_thumbnail_source(
+            crop.document_id,
+            crop.page,
+            effective,
+            crop.transform.tilt_degrees,
+        );
         if let Some(crop) = self.crops.iter_mut().find(|crop| crop.id == pan.crop_id) {
             crop.thumb_source = thumb_source;
         }

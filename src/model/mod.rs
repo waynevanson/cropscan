@@ -76,6 +76,97 @@ pub struct PixelRect {
     pub height: u32,
 }
 
+/// A pixel region that may start outside the page. Negative coordinates are
+/// useful when a rotated selection crosses a page edge; the missing part is
+/// filled with white instead of shifting the selection.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PixelRegion {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Returns the axis-aligned pixel bounds of a rectangle after rotating it
+/// clockwise about its centre.
+pub fn rotated_pixel_region(rect: PixelRect, degrees: f32) -> PixelRegion {
+    if rect.width == 0 || rect.height == 0 {
+        return PixelRegion::default();
+    }
+    let theta = degrees.to_radians();
+    if theta.abs() < 0.0001 {
+        return PixelRegion {
+            x: rect.x as i32,
+            y: rect.y as i32,
+            width: rect.width,
+            height: rect.height,
+        };
+    }
+
+    let center_x = rect.x as f32 + rect.width as f32 / 2.0;
+    let center_y = rect.y as f32 + rect.height as f32 / 2.0;
+    let half_width = rect.width as f32 / 2.0;
+    let half_height = rect.height as f32 / 2.0;
+    let cos = theta.cos();
+    let sin = theta.sin();
+    let corners = [
+        (-half_width, -half_height),
+        (half_width, -half_height),
+        (half_width, half_height),
+        (-half_width, half_height),
+    ];
+    let (mut min_x, mut min_y) = (f32::INFINITY, f32::INFINITY);
+    let (mut max_x, mut max_y) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
+    for (x, y) in corners {
+        let rotated_x = center_x + x * cos - y * sin;
+        let rotated_y = center_y + x * sin + y * cos;
+        min_x = min_x.min(rotated_x);
+        min_y = min_y.min(rotated_y);
+        max_x = max_x.max(rotated_x);
+        max_y = max_y.max(rotated_y);
+    }
+
+    let x0 = min_x.floor() as i32;
+    let y0 = min_y.floor() as i32;
+    PixelRegion {
+        x: x0,
+        y: y0,
+        width: (max_x.ceil() as i32 - x0).max(1) as u32,
+        height: (max_y.ceil() as i32 - y0).max(1) as u32,
+    }
+}
+
+/// Copies a possibly out-of-page region into a white image.
+pub fn crop_region_with_white(image: &RgbaImage, region: PixelRegion) -> Option<RgbaImage> {
+    if region.width == 0 || region.height == 0 {
+        return None;
+    }
+    let mut output = RgbaImage::from_pixel(region.width, region.height, Rgba([255, 255, 255, 255]));
+    let source_x0 = region.x.max(0) as i64;
+    let source_y0 = region.y.max(0) as i64;
+    let source_x1 = (region.x as i64 + region.width as i64).min(image.width() as i64);
+    let source_y1 = (region.y as i64 + region.height as i64).min(image.height() as i64);
+    if source_x1 <= source_x0 || source_y1 <= source_y0 {
+        return Some(output);
+    }
+
+    let source = image::imageops::crop_imm(
+        image,
+        source_x0 as u32,
+        source_y0 as u32,
+        (source_x1 - source_x0) as u32,
+        (source_y1 - source_y0) as u32,
+    )
+    .to_image();
+    image::imageops::replace(
+        &mut output,
+        &source,
+        source_x0 - region.x as i64,
+        source_y0 - region.y as i64,
+    );
+    Some(output)
+}
+
 /// Minimum output zoom factor.
 pub const MIN_ZOOM: f32 = 0.8;
 /// Maximum output zoom factor.
@@ -87,9 +178,10 @@ fn default_zoom() -> f32 {
 /// The output transformation settings for a selection.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Transform {
-    /// Number of clockwise 90-degree turns.
+    /// Number of clockwise 90-degree turns applied to the output image.
     pub quarter_turns: u8,
-    /// Clockwise straightening/tilt angle in degrees.
+    /// Clockwise rotation of the selection rectangle on the page, in degrees.
+    /// The exporter samples this rotated rectangle and writes it upright.
     pub tilt_degrees: f32,
     /// Centre zoom multiplier. Values below 1 reveal page pixels around the
     /// selection; values above 1 crop into the selection.
@@ -116,8 +208,8 @@ impl Transform {
         self.quarter_turns = (self.quarter_turns + 3) % 4;
     }
 
-    /// Rotation and tilt are applied to the effective selection zone, which is
-    /// already baked into the crop rectangle. Zoom is only slider metadata.
+    /// Rotation is baked into the effective selection rectangle, so only the
+    /// output quarter turns and zoom are applied to the extracted image.
     pub fn without_zoom(self) -> Self {
         Self { zoom: 1.0, ..self }
     }
@@ -209,6 +301,7 @@ pub fn zoomed_rect(base: NormRect, zoom: f32) -> NormRect {
 /// Expands a pixel rectangle around its centre for zoom-out context. Margins
 /// stay equal on both sides and inside the page, so the selection remains
 /// exactly centred for the transform pipeline.
+#[cfg(test)]
 pub fn expand_pixel_rect(
     rect: PixelRect,
     page_width: u32,
@@ -250,6 +343,16 @@ pub fn apply_transform_with_focus(
     selection_width: u32,
     selection_height: u32,
 ) -> RgbaImage {
+    // The crop rectangle is stored unrotated. `image` contains the selection
+    // plus enough context to cover its rotated bounds, so undo the selection
+    // rotation and cut the upright rectangle out of the middle.
+    image = apply_rotation(
+        image,
+        transform.tilt_degrees,
+        selection_width,
+        selection_height,
+    );
+
     let turns = transform.quarter_turns % 4;
     for _ in 0..turns {
         image = rotate90(&image);
@@ -260,45 +363,35 @@ pub fn apply_transform_with_focus(
     } else {
         (selection_width, selection_height)
     };
-    image = apply_tilt(image, transform.tilt_degrees);
     apply_zoom(image, transform.zoom, output_width, output_height)
 }
 
-fn apply_tilt(image: RgbaImage, degrees: f32) -> RgbaImage {
-    if degrees.abs() < 0.01 {
-        return image;
-    }
+fn apply_rotation(
+    image: RgbaImage,
+    degrees: f32,
+    selection_width: u32,
+    selection_height: u32,
+) -> RgbaImage {
     let (width, height) = image.dimensions();
     if width == 0 || height == 0 {
         return image;
     }
+    let selection_width = selection_width.clamp(1, width);
+    let selection_height = selection_height.clamp(1, height);
 
-    let theta = degrees.to_radians();
-    let cos = theta.cos().abs();
-    let sin = theta.sin().abs();
-    let w = width as f32;
-    let h = height as f32;
-    let max_scale_x = w / (w * cos + h * sin);
-    let max_scale_y = h / (w * sin + h * cos);
-    let scale = max_scale_x.min(max_scale_y).min(1.0) * 0.999;
-
-    let rotated = rotate_about_center(
-        &image,
-        theta,
-        Interpolation::Bilinear,
-        Border::Constant(Rgba([255, 255, 255, 255])),
-    );
-    let crop_width = ((w * scale).floor() as u32).clamp(1, width);
-    let crop_height = ((h * scale).floor() as u32).clamp(1, height);
-    let x = (width - crop_width) / 2;
-    let y = (height - crop_height) / 2;
-    let cropped = image::imageops::crop_imm(&rotated, x, y, crop_width, crop_height).to_image();
-    image::imageops::resize(
-        &cropped,
-        width,
-        height,
-        image::imageops::FilterType::Triangle,
-    )
+    let rotated = if degrees.abs() < 0.01 {
+        image
+    } else {
+        rotate_about_center(
+            &image,
+            -degrees.to_radians(),
+            Interpolation::Bilinear,
+            Border::Constant(Rgba([255, 255, 255, 255])),
+        )
+    };
+    let x = (width - selection_width) / 2;
+    let y = (height - selection_height) / 2;
+    image::imageops::crop_imm(&rotated, x, y, selection_width, selection_height).to_image()
 }
 
 fn apply_zoom(image: RgbaImage, zoom: f32, output_width: u32, output_height: u32) -> RgbaImage {

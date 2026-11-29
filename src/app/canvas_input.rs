@@ -19,6 +19,34 @@ impl CropScanApp {
             cx.notify();
         }
 
+        if let Some(crop_id) = self.crop_rotation_handle_at(event.position) {
+            let Some(bounds) = *self.canvas_bounds.borrow() else {
+                return;
+            };
+            let Some(aspect) = self.current_page_aspect() else {
+                return;
+            };
+            let Some(crop) = self.crops.iter().find(|crop| crop.id == crop_id) else {
+                return;
+            };
+            let crop_bounds = norm_to_bounds(fit_bounds(bounds, aspect), crop.effective_rect());
+            let center = crop_bounds.center();
+            self.active_rotate = Some(CropRotate {
+                crop_id,
+                start_angle: pointer_angle(center, event.position),
+                original_degrees: crop.transform.tilt_degrees,
+            });
+            self.pending_drag = None;
+            self.active_resize = None;
+            self.active_move = None;
+            self.hover_handle = None;
+            self.hover_rotate = Some(crop_id);
+            self.hover_crop = None;
+            self.status = "Drag the round handle to rotate the selection.".into();
+            cx.notify();
+            return;
+        }
+
         if let Some((crop_id, handle)) = self.crop_handle_at(event.position) {
             let Some(start) = self.normalised_raw(event.position) else {
                 return;
@@ -39,10 +67,17 @@ impl CropScanApp {
                 original,
                 current: original,
                 out_of_bounds: false,
+                rotation: self
+                    .crops
+                    .iter()
+                    .find(|crop| crop.id == crop_id)
+                    .map_or(0.0, |crop| crop.transform.tilt_degrees),
             });
             self.pending_drag = None;
             self.active_move = None;
+            self.active_rotate = None;
             self.hover_handle = Some((crop_id, handle));
+            self.hover_rotate = None;
             self.hover_crop = None;
             self.status = "Drag the handle to resize the selection.".into();
             cx.notify();
@@ -71,7 +106,9 @@ impl CropScanApp {
             });
             self.pending_drag = None;
             self.active_resize = None;
+            self.active_rotate = None;
             self.hover_handle = None;
+            self.hover_rotate = None;
             self.hover_crop = Some(crop_id);
             self.status = "Drag to move the selection.".into();
             cx.notify();
@@ -89,7 +126,9 @@ impl CropScanApp {
         });
         self.active_resize = None;
         self.active_move = None;
+        self.active_rotate = None;
         self.hover_handle = None;
+        self.hover_rotate = None;
         self.hover_crop = None;
         self.status = "Drag to size the crop, then release over the page background.".into();
         cx.notify();
@@ -113,7 +152,9 @@ impl CropScanApp {
         self.pending_drag = None;
         self.active_resize = None;
         self.active_move = None;
+        self.active_rotate = None;
         self.hover_handle = None;
+        self.hover_rotate = None;
         self.hover_crop = crop_id;
         if crop_id.is_some() {
             self.status = "Choose an action for this selection.".into();
@@ -152,6 +193,11 @@ impl CropScanApp {
             return;
         }
 
+        if let Some(active_rotate) = self.active_rotate {
+            self.update_crop_rotate(active_rotate, event.position, event.modifiers.shift, cx);
+            return;
+        }
+
         if let Some(mut resize) = self.active_resize {
             // Clamp to the page so a resize can be finished by releasing over
             // the surrounding canvas, not just over the printed page itself.
@@ -161,9 +207,17 @@ impl CropScanApp {
                     y: position.y - resize.start.y,
                 };
                 let (min_width, min_height) = self.minimum_crop_fraction();
-                let rect =
-                    resized_rect(resize.original, resize.handle, delta, min_width, min_height);
-                resize.current = if event.modifiers.shift {
+                let page_aspect = self.current_page_aspect().unwrap_or(1.0);
+                let rect = resized_rotated_rect(
+                    resize.original,
+                    resize.handle,
+                    delta,
+                    min_width,
+                    min_height,
+                    resize.rotation,
+                    page_aspect,
+                );
+                resize.current = if event.modifiers.shift && resize.rotation.abs() < 0.01 {
                     let (xs, ys) = self.snap_targets(Some(resize.crop_id));
                     let (threshold_x, threshold_y) = self.snap_thresholds();
                     snapped_resized_rect(
@@ -218,13 +272,22 @@ impl CropScanApp {
             return;
         }
 
-        let hovered_handle = self.crop_handle_at(event.position);
-        let hovered_crop = if hovered_handle.is_none() {
+        let hovered_rotate = self.crop_rotation_handle_at(event.position);
+        let hovered_handle = if hovered_rotate.is_none() {
+            self.crop_handle_at(event.position)
+        } else {
+            None
+        };
+        let hovered_crop = if hovered_rotate.is_none() && hovered_handle.is_none() {
             self.crop_at(event.position)
         } else {
             None
         };
-        if hovered_handle != self.hover_handle || hovered_crop != self.hover_crop {
+        if hovered_rotate != self.hover_rotate
+            || hovered_handle != self.hover_handle
+            || hovered_crop != self.hover_crop
+        {
+            self.hover_rotate = hovered_rotate;
             self.hover_handle = hovered_handle;
             self.hover_crop = hovered_crop;
             cx.notify();
@@ -239,6 +302,8 @@ impl CropScanApp {
     ) {
         if self.pending_drag.is_some() {
             self.finish_pending_selection(event.position, event.modifiers.shift, cx);
+        } else if self.active_rotate.is_some() {
+            self.finish_crop_rotate(false, cx);
         } else if self.active_resize.is_some() {
             self.finish_crop_resize(event.position, event.modifiers.shift, cx);
         } else if self.active_move.is_some() {
@@ -262,6 +327,10 @@ impl CropScanApp {
             if self.finish_pending_selection(event.position, event.modifiers.shift, cx) {
                 return;
             }
+            if self.active_rotate.is_some() {
+                self.finish_crop_rotate(false, cx);
+                return;
+            }
             if self.active_resize.is_some() {
                 self.finish_crop_resize(event.position, event.modifiers.shift, cx);
                 return;
@@ -275,6 +344,10 @@ impl CropScanApp {
         let cancelled_drag = self.pending_drag.take().is_some();
         let cancelled_resize = self.active_resize.take().is_some();
         let cancelled_move = self.active_move.take().is_some();
+        if self.active_rotate.is_some() {
+            self.finish_crop_rotate(true, cx);
+            return;
+        }
         if cancelled_drag || cancelled_resize || cancelled_move {
             self.status = "Selection cancelled: release over the page background to finish.".into();
             cx.notify();

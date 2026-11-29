@@ -12,12 +12,14 @@ straightening.
 - Puts page navigation, page numbers, and removal controls on every PDF row in
   the **PDF FILES** accordion. Each PDF remembers the page it was last on.
 - Lets you drag any number of rectangular crops on any page of any PDF.
-- Lets you move any crop by dragging inside it, and resize it by dragging its
-  corner or edge handles.
-- Finishes a crop or resize when the mouse is released over the page or the
-  canvas around it. Releasing outside the canvas cancels; out-of-bounds drags
-  show a grey selection. Resizing outside the printed page clamps to the page
-  edge instead of returning the crop to its previous area.
+- Lets you move any crop by dragging inside it, resize it by dragging its
+  corner or edge handles, and rotate it freely with its round rotation handle.
+  The rotated outline is the selection itself, not a separate box inside an
+  axis-aligned crop.
+- Finishes a crop, resize, or rotation when the mouse is released over the page
+  or the canvas around it. Releasing outside the canvas cancels; out-of-bounds
+  drags show a grey selection. Resizing outside the printed page clamps to the
+  page edge instead of returning the crop to its previous area.
 - Allows selections to overlap. The innermost selection receives hover, resize,
   and right-click input, and hovering highlights the selection that will be
   targeted.
@@ -34,11 +36,11 @@ straightening.
 - Opens any selection in a full-page detail view with separate **Zone** and
   **Transformations** sections. The zone's 80%–400% zoom slider changes the
   selection on the PDF live, keeping the rendered image's aspect ratio equal to
-  the selection. Transformations provide -90/+90 rotation and a -45 to +45
-  degree tilt. Drag the image itself to move the selection zone across the PDF.
-  The surrounding page stays visible behind the selection, with the view
-  centred on the selection's centre. The detail view re-renders the zone from
-  the PDF at the same 300 DPI used for export, so what you see is what gets
+  the selection. Transformations provide -90/+90 output rotation and a -180 to
+  +180 degree selection angle. Drag the image itself to move the selection zone
+  across the PDF. The surrounding page stays visible behind the selection, with
+  the view centred on the selection's centre. The detail view re-renders the zone
+  from the PDF at the same 300 DPI used for export, so what you see is what gets
   written out.
 - Shows live thumbnails of the transformed crops in the buffer, including
   selections restored from a saved project. The thumbnail for the selection
@@ -101,7 +103,8 @@ MyScanProject/
 Choose **Save as...** the first time to pick a project folder. After that,
 changes are written to the project automatically. **Save as...** copies the
 project to a new folder, including all of its PDFs. **Open...** loads a project folder and
-restores every PDF, crop, buffer selection, rotation, tilt, and zoom. When no
+restores every PDF, crop, buffer selection, output rotation, selection angle,
+and zoom. When no
 path is given on the command line, CropScan reopens the project that was open
 when it last exited.
 
@@ -115,15 +118,16 @@ document id, so importing several files with the same name is safe.
    **PDF FILES** accordion. Select a PDF row to reveal the page numbers, `<`
    and `>` page controls, and the `x` remove button.
 2. Draw a crop by dragging on the page. It is added to the currently selected
-   buffer. Drag inside a crop to move it, or drag its handles to resize it.
-   Releasing over the background around the page finishes the crop or resize.
-   Right-click a selection to delete it or open its detail view. Hold Shift near
-   another edge to snap to it.
+   buffer. Drag inside a crop to move it, drag its square handles to resize it,
+   or drag its round rotation handle to rotate it. Releasing over the background
+   around the page finishes the crop, resize, or rotation. Right-click a
+   selection to delete it or open its detail view. Hold Shift near another edge
+   to snap to it, or while rotating to snap to 15-degree steps.
 3. Use the **Buffer selections** accordion to browse selection thumbnails.
 4. Press **Open** to see the buffer image grid, then click any selection to open
-   the full-page detail view and adjust its zone, rotation, and tilt. Drag the
-   image to move the selection zone, or drag its corner and edge handles to
-   resize it. Selection thumbnails in the sidebar open the same view.
+   the full-page detail view and adjust its zone, output rotation, and angle.
+   Drag the image to move the selection zone, or drag its corner and edge
+   handles to resize it. Selection thumbnails in the sidebar open the same view.
 5. Choose an output directory (defaults to `~/Pictures/CropScan`), then press
    **Save images**.
 
@@ -151,7 +155,8 @@ Existing files are never overwritten; a numeric suffix is added if needed.
   `300 / 72` times their PDF point size.
 - Crops are stored as page-normalised rectangles, so the page preview resolution
   does not affect export quality.
-- Tilt fills newly exposed corners with white, matching the scanned page
+- Rotating a selection samples the rotated region from the page and writes it
+  upright. Off-page corners are filled with white, matching the scanned page
   background.
 - Password-protected PDFs are not supported by the current hayro release.
 

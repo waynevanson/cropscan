@@ -240,3 +240,41 @@ fn viewer_resize_delta_follows_the_viewer_rotation() {
     assert!((delta.x + 0.05).abs() < 1e-6);
     assert!((delta.y - 0.05).abs() < 1e-6);
 }
+
+#[test]
+fn rotated_hit_testing_follows_the_selection_angle() {
+    let bounds = Bounds::new(
+        Point::new(px(0.0), px(0.0)),
+        gpui::size(px(100.0), px(20.0)),
+    );
+    assert!(point_in_rotated_bounds(bounds.center(), bounds, 45.0));
+    // Inside the unrotated box, but outside the rectangle once it is rotated.
+    assert!(!point_in_rotated_bounds(
+        Point::new(px(5.0), px(5.0)),
+        bounds,
+        45.0
+    ));
+}
+
+#[test]
+fn rotated_resize_keeps_the_opposite_local_edge_fixed() {
+    let original = NormRect {
+        x: 0.2,
+        y: 0.2,
+        w: 0.2,
+        h: 0.2,
+    };
+    let resized = resized_rotated_rect_local(
+        original,
+        CropHandle::Right,
+        NormPoint { x: 0.1, y: 0.0 },
+        0.01,
+        0.01,
+        90.0,
+        1.0,
+    );
+    assert!((resized.w - 0.3).abs() < 1e-6);
+    assert!((resized.h - 0.2).abs() < 1e-6);
+    assert!((resized.x - 0.15).abs() < 1e-6);
+    assert!((resized.y - 0.25).abs() < 1e-6);
+}

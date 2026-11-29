@@ -141,6 +141,7 @@ impl CropScanApp {
             .context_menu
             .map(|menu| menu.crop_id)
             .or_else(|| self.hover_handle.map(|(id, _)| id))
+            .or(self.hover_rotate)
             .or(self.hover_crop);
         let hover_color = theme.accent;
         let crops = self
@@ -152,7 +153,6 @@ impl CropScanApp {
                 if let Some(moving) = active_move.filter(|moving| moving.crop_id == crop.id) {
                     (
                         moving.current,
-                        crop.transform.quarter_turns,
                         crop.transform.tilt_degrees,
                         crop.buffer,
                         moving.out_of_bounds,
@@ -164,7 +164,6 @@ impl CropScanApp {
                 {
                     (
                         resize.current,
-                        crop.transform.quarter_turns,
                         crop.transform.tilt_degrees,
                         crop.buffer,
                         resize.out_of_bounds,
@@ -174,7 +173,6 @@ impl CropScanApp {
                 } else {
                     (
                         crop.effective_rect(),
-                        crop.transform.quarter_turns,
                         crop.transform.tilt_degrees,
                         crop.buffer,
                         false,
@@ -208,15 +206,8 @@ impl CropScanApp {
                     false,
                 );
 
-                for (
-                    rect,
-                    quarter_turns,
-                    tilt_degrees,
-                    buffer_index,
-                    out_of_bounds,
-                    invalid,
-                    highlighted,
-                ) in &crops
+                for (rect, tilt_degrees, buffer_index, out_of_bounds, invalid, highlighted) in
+                    &crops
                 {
                     let crop_bounds = norm_to_bounds(image_bounds, *rect);
                     let color = if *out_of_bounds {
@@ -235,17 +226,15 @@ impl CropScanApp {
                     } else {
                         0.12
                     };
-                    window.paint_quad(fill(crop_bounds, color.opacity(fill_opacity)));
-                    window.paint_quad(outline(crop_bounds, color, BorderStyle::Solid));
-                    if *highlighted {
-                        window.paint_quad(outline(
-                            crop_bounds.inset(px(1.0)),
-                            hover_color,
-                            BorderStyle::Solid,
-                        ));
-                    }
-                    paint_tilt_rect(window, crop_bounds, *quarter_turns, *tilt_degrees, color);
-                    paint_crop_handles(window, crop_bounds, color);
+                    paint_rotated_rect(
+                        window,
+                        crop_bounds,
+                        *tilt_degrees,
+                        color,
+                        fill_opacity,
+                        if *highlighted { 1.0 } else { 0.9 },
+                    );
+                    paint_crop_handles(window, crop_bounds, *tilt_degrees, color);
                 }
 
                 if let Some((rect, out_of_bounds)) = drag_rect {
