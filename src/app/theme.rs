@@ -5,6 +5,9 @@ pub(super) struct Theme {
     pub(super) sidebar_bg: Hsla,
     pub(super) panel_bg: Hsla,
     pub(super) page_bg: Hsla,
+    /// Backdrop behind the PDF page and the selection viewer. Kept dark in both
+    /// appearances so document edges and selection content stand out.
+    pub(super) viewer_bg: Hsla,
     pub(super) text: Hsla,
     pub(super) muted: Hsla,
     pub(super) border: Hsla,
@@ -29,6 +32,7 @@ impl Theme {
                 sidebar_bg: color(0x0f172a),
                 panel_bg: color(0x1e293b),
                 page_bg: color(0x020617),
+                viewer_bg: color(0x020617),
                 text: color(0xe2e8f0),
                 muted: color(0x94a3b8),
                 border: color(0x334155),
@@ -45,6 +49,7 @@ impl Theme {
                 sidebar_bg: color(0xf8fafc),
                 panel_bg: color(0xffffff),
                 page_bg: color(0xe2e8f0),
+                viewer_bg: color(0x020617),
                 text: color(0x0f172a),
                 muted: color(0x64748b),
                 border: color(0xdfe5ec),

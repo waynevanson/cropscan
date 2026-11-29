@@ -378,6 +378,7 @@ impl CropScanApp {
                     .flex()
                     .flex_col()
                     .gap_4()
+                    .bg(theme.viewer_bg)
                     .child(
                         div()
                             .relative()
@@ -388,7 +389,7 @@ impl CropScanApp {
                             .justify_center()
                             .overflow_hidden()
                             .rounded_md()
-                            .bg(theme.subtle_bg)
+                            .bg(theme.viewer_bg)
                             .cursor(viewer_cursor)
                             .on_children_prepainted(move |bounds, _, _| {
                                 if let Some(bounds) = bounds.first() {

@@ -64,6 +64,7 @@ impl CropScanApp {
                 div()
                     .flex_1()
                     .min_h_0()
+                    .bg(theme.viewer_bg)
                     .child(self.render_viewer(theme, cx)),
             )
     }
@@ -109,6 +110,7 @@ impl CropScanApp {
                 div()
                     .flex_1()
                     .min_h_0()
+                    .bg(theme.viewer_bg)
                     .child(self.render_viewer(theme, cx)),
             )
     }
