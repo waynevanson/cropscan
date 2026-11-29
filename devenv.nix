@@ -72,6 +72,9 @@ in
     echo "CropScan development environment"
     echo "  cargo run --release -- ~/Pictures/p3.pdf"
     echo "  bacon"
-    echo "  bacon run -- --release -- ~/Pictures/p3.pdf"
+    echo "  bacon clippy"
+    echo "  bacon test"
+    echo "  bacon fmt"
+    echo "  bacon run -- ~/Pictures/p3.pdf"
   '';
 }

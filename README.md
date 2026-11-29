@@ -70,8 +70,10 @@ The shell provides Rust 1.100.0, `pkg-config`, Wayland/X11/Vulkan runtime
 libraries, `bacon`, and `direnv`. It also puts the dynamic Wayland/Vulkan
 libraries on `LD_LIBRARY_PATH`, which GPUI and wgpu load at runtime.
 
-Run `bacon` to continuously check the workspace while iterating, or
-`bacon run -- --release -- <path>` to rebuild and relaunch the app on changes.
+Run `bacon` to continuously check the workspace while iterating, or use the
+project jobs: `bacon clippy` for the strict clippy pass, `bacon test`,
+`bacon fmt`, and `bacon run -- <path>` to rebuild and relaunch the app on
+changes.
 
 ## Run
 
@@ -167,3 +169,6 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 ```
+
+The same checks are available through bacon as `bacon fmt`, `bacon clippy`, and
+`bacon test`.

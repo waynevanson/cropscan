@@ -1,0 +1,46 @@
+#:schema https://dystroy.org/bacon/.bacon.schema.json
+
+# Project jobs for `bacon`.
+#
+#   bacon            # cargo check --all-targets
+#   bacon clippy     # cargo clippy --all-targets -- -D warnings
+#   bacon test       # cargo test
+#   bacon fmt        # cargo fmt --check
+#   bacon run -- <pdf-or-project-path>
+#
+# Complete configuration reference: https://dystroy.org/bacon/config/
+
+default_job = "check"
+env.CARGO_TERM_COLOR = "always"
+
+[jobs.check]
+command = ["cargo", "check", "--all-targets"]
+need_stdout = false
+
+[jobs.clippy]
+command = ["cargo", "clippy", "--all-targets", "--", "-D", "warnings"]
+need_stdout = false
+
+[jobs.test]
+command = ["cargo", "test"]
+need_stdout = true
+
+[jobs.fmt]
+command = ["cargo", "fmt", "--check"]
+need_stdout = true
+
+# The GUI keeps running, so start it in the foreground and restart it when the
+# source changes instead of waiting for it to exit.
+[jobs.run]
+command = ["cargo", "run", "--release", "--"]
+need_stdout = true
+allow_warnings = true
+background = false
+on_change_strategy = "kill_then_restart"
+scroll_anchor = "auto"
+
+[keybindings]
+c = "job:clippy"
+t = "job:test"
+f = "job:fmt"
+r = "job:run"
