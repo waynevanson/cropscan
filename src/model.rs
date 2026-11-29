@@ -116,8 +116,10 @@ impl Transform {
         self.quarter_turns = (self.quarter_turns + 3) % 4;
     }
 
-    pub fn reset(&mut self) {
-        *self = Self::default();
+    /// Rotation and tilt are applied to the effective selection zone, which is
+    /// already baked into the crop rectangle. Zoom is only slider metadata.
+    pub fn without_zoom(self) -> Self {
+        Self { zoom: 1.0, ..self }
     }
 }
 
@@ -160,6 +162,48 @@ pub struct Crop {
     /// A low-resolution crop kept in memory so buffer thumbnails can be
     /// regenerated when rotation, tilt, or zoom changes.
     pub thumb_source: Option<ThumbSource>,
+}
+
+impl Crop {
+    /// The actual page region represented by this crop. Zone zoom scales the
+    /// stored rectangle uniformly around its centre, so the zone and the
+    /// rendered image always keep the same aspect ratio.
+    pub fn effective_rect(&self) -> NormRect {
+        zoomed_rect(self.rect, self.transform.zoom)
+    }
+
+    pub fn render_transform(&self) -> Transform {
+        self.transform.without_zoom()
+    }
+}
+
+/// Scales a rectangle around its centre by `1 / zoom`. When a zoom-out would
+/// cross the page edge, the scale is reduced uniformly so the rectangle keeps
+/// its aspect ratio and stays inside the page.
+pub fn zoomed_rect(base: NormRect, zoom: f32) -> NormRect {
+    let zoom = if zoom.is_finite() {
+        zoom.clamp(MIN_ZOOM, MAX_ZOOM)
+    } else {
+        1.0
+    };
+    if base.w <= 0.0 || base.h <= 0.0 || (zoom - 1.0).abs() < 0.0001 {
+        return base;
+    }
+
+    let center_x = base.x + base.w / 2.0;
+    let center_y = base.y + base.h / 2.0;
+    let fit_x = (2.0 * center_x.min(1.0 - center_x) / base.w).max(0.0);
+    let fit_y = (2.0 * center_y.min(1.0 - center_y) / base.h).max(0.0);
+    let scale = (1.0 / zoom).min(fit_x).min(fit_y);
+    let width = base.w * scale;
+    let height = base.h * scale;
+
+    NormRect {
+        x: center_x - width / 2.0,
+        y: center_y - height / 2.0,
+        w: width,
+        h: height,
+    }
 }
 
 /// Expands a pixel rectangle around its centre for zoom-out context. Margins
@@ -397,6 +441,27 @@ mod tests {
                 .pixels()
                 .all(|pixel| *pixel == Rgba([10, 20, 30, 255]))
         );
+    }
+
+    #[test]
+    fn zone_zoom_preserves_aspect_ratio_and_stays_inside_the_page() {
+        let base = NormRect {
+            x: 0.3,
+            y: 0.2,
+            w: 0.4,
+            h: 0.3,
+        };
+        let zoomed_in = zoomed_rect(base, 2.0);
+        assert!((zoomed_in.w / zoomed_in.h - base.w / base.h).abs() < 1e-6);
+        assert!((zoomed_in.w - base.w / 2.0).abs() < 1e-6);
+        assert!((zoomed_in.h - base.h / 2.0).abs() < 1e-6);
+
+        let zoomed_out = zoomed_rect(base, 0.8);
+        assert!((zoomed_out.w / zoomed_out.h - base.w / base.h).abs() < 1e-6);
+        assert!(zoomed_out.x >= 0.0);
+        assert!(zoomed_out.y >= 0.0);
+        assert!(zoomed_out.x + zoomed_out.w <= 1.0);
+        assert!(zoomed_out.y + zoomed_out.h <= 1.0);
     }
 
     #[test]

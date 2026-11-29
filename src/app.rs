@@ -19,8 +19,8 @@ use image::RgbaImage;
 use smallvec::smallvec;
 
 use crate::model::{
-    BufferSection, Crop, MAX_ZOOM, MIN_ZOOM, NormPoint, NormRect, PixelRect, ThumbSource,
-    Transform, apply_transform_with_focus, downscale_to_fit, expand_pixel_rect,
+    BufferSection, Crop, MAX_ZOOM, MIN_ZOOM, NormPoint, NormRect, ThumbSource, Transform,
+    apply_transform_with_focus, downscale_to_fit, zoomed_rect,
 };
 use crate::pdf::{self, PageBitmap};
 use crate::project::{self, ProjectDocumentSnapshot, ProjectSelection, ProjectSnapshot};
@@ -1295,7 +1295,7 @@ impl CropScanApp {
             if crop.document_id == document_id
                 && crop.page == page
                 && crop.thumb_source.is_none()
-                && let Some(source) = thumbnail_source_from_image(image, crop.rect)
+                && let Some(source) = thumbnail_source_from_image(image, crop.effective_rect())
             {
                 crop.thumb_source = Some(source);
                 changed_buffers.push(crop.buffer);
@@ -1450,7 +1450,7 @@ impl CropScanApp {
             self.detail_loading = None;
             return;
         };
-        let (document_id, page, rect) = (crop.document_id, crop.page, crop.rect);
+        let (document_id, page, rect) = (crop.document_id, crop.page, crop.effective_rect());
         let Some(bytes) = self
             .documents
             .iter()
@@ -1466,7 +1466,7 @@ impl CropScanApp {
                 .background_executor()
                 .spawn(async move {
                     let (bitmap, selection_width, selection_height) =
-                        pdf::render_page_selection(&bytes, page, SAVE_SCALE, rect, 1.0 / MIN_ZOOM)?;
+                        pdf::render_page_selection(&bytes, page, SAVE_SCALE, rect, 1.0)?;
                     Ok::<_, anyhow::Error>((
                         bitmap.to_rgba_image()?,
                         selection_width,
@@ -1506,7 +1506,7 @@ impl CropScanApp {
         let Some(crop) = self.crops.iter().find(|crop| crop.id == id) else {
             return;
         };
-        let transform = crop.transform;
+        let transform = crop.render_transform();
         let base = Arc::new(base);
         let render = render_image(apply_transform_with_focus(
             (*base).clone(),
@@ -1539,7 +1539,7 @@ impl CropScanApp {
         let Some(crop) = self.crops.iter().find(|crop| crop.id == id) else {
             return;
         };
-        let transform = crop.transform;
+        let transform = crop.render_transform();
 
         // The full-resolution base may still be rendering, in which case
         // `rebuild_crop_thumbnail` has already refreshed the low-resolution
@@ -1673,8 +1673,8 @@ impl CropScanApp {
                     document_id: document.id,
                     document_name: document.name.clone(),
                     page: crop.page,
-                    rect: crop.rect,
-                    transform: crop.transform,
+                    rect: crop.effective_rect(),
+                    transform: crop.render_transform(),
                     buffer_name: buffer.name.clone(),
                 })
             })
@@ -1906,13 +1906,27 @@ impl CropScanApp {
         let fraction = ((position.x - bounds.left()).as_f32() / width).clamp(0.0, 1.0);
         let zoom = MIN_ZOOM + fraction * (MAX_ZOOM - MIN_ZOOM);
         let zoom = (zoom * 100.0).round() / 100.0;
-        let Some(crop) = self.crops.iter_mut().find(|crop| crop.id == id) else {
+        let Some(index) = self.crops.iter().position(|crop| crop.id == id) else {
             return;
         };
-        if (crop.transform.zoom - zoom).abs() < 0.001 {
+        let base = self.crops[index].rect;
+        let effective = zoomed_rect(base, zoom);
+        let actual_zoom = if effective.w > 0.0 {
+            ((base.w / effective.w) * 100.0).round() / 100.0
+        } else {
+            zoom
+        };
+        if (self.crops[index].transform.zoom - actual_zoom).abs() < 0.001 {
             return;
         }
-        crop.transform.zoom = zoom;
+
+        self.crops[index].transform.zoom = actual_zoom;
+        let same_page = self.current_document_id == Some(self.crops[index].document_id)
+            && self.current_page == self.crops[index].page;
+        let thumb_source = same_page
+            .then(|| self.make_thumbnail_source(effective))
+            .flatten();
+        self.crops[index].thumb_source = thumb_source;
         self.rebuild_crop_thumbnail(id);
         cx.notify();
     }
@@ -1927,8 +1941,25 @@ impl CropScanApp {
             .find(|crop| crop.id == id)
             .map(|crop| crop.transform.zoom)
             .unwrap_or(1.0);
-        self.refresh_detail();
-        self.status = format!("Selection zoom set to {:.0}%.", zoom * 100.0);
+        let has_source = self
+            .crops
+            .iter()
+            .find(|crop| crop.id == id)
+            .is_some_and(|crop| crop.thumb_source.is_some());
+
+        self.detail_cache.remove(id);
+        self.detail_generation += 1;
+        self.detail_loading = None;
+        if has_source {
+            self.rebuild_crop_thumbnail(id);
+        } else {
+            self.hydrate_missing_thumbnails(cx);
+        }
+        if let Some(thumbnail) = self.thumbnails.get(&id).cloned() {
+            self.detail_placeholder = Some(thumbnail);
+        }
+        self.request_detail_image(id, cx);
+        self.status = format!("Selection zone set to {:.0}%.", zoom * 100.0);
         self.mark_dirty(cx);
     }
 
@@ -1941,90 +1972,6 @@ impl CropScanApp {
         if let Some(id) = self.zoom_drag_crop {
             self.update_zoom_from_position(id, event.position, cx);
         }
-    }
-
-    /// Bakes the current zoom into the selection rectangle, then resets zoom to
-    /// 100%. Zooming out expands the selection into the surrounding page, while
-    /// zooming in shrinks it to the visible centre.
-    fn set_selection_to_zoom(&mut self, id: u64, cx: &mut Context<Self>) {
-        let Some(index) = self.crops.iter().position(|crop| crop.id == id) else {
-            return;
-        };
-        let zoom = self.crops[index].transform.zoom.clamp(MIN_ZOOM, MAX_ZOOM);
-        if (zoom - 1.0).abs() < 0.005 {
-            self.status = "The selection is already at 100% zoom.".into();
-            cx.notify();
-            return;
-        }
-
-        let old_rect = self.crops[index].rect;
-        let page_number = self.crops[index].page;
-        let Some(page_size) = self
-            .documents
-            .iter()
-            .find(|document| document.id == self.crops[index].document_id)
-            .and_then(|document| document.page_sizes.get(page_number))
-            .copied()
-        else {
-            self.status = "Could not find the page for this selection.".into();
-            cx.notify();
-            return;
-        };
-        let (page_width, page_height) = pdf::pixel_size(page_size, SAVE_SCALE);
-        let selection = old_rect.pixel_rect(page_width, page_height);
-        let new_pixels = if zoom < 1.0 {
-            expand_pixel_rect(selection, page_width, page_height, 1.0 / zoom)
-        } else {
-            let scale = 1.0 / zoom;
-            let width = ((selection.width as f32 * scale).round() as u32).clamp(1, page_width);
-            let height = ((selection.height as f32 * scale).round() as u32).clamp(1, page_height);
-            let center_x = selection.x as f32 + selection.width as f32 / 2.0;
-            let center_y = selection.y as f32 + selection.height as f32 / 2.0;
-            PixelRect {
-                x: (center_x - width as f32 / 2.0)
-                    .round()
-                    .clamp(0.0, page_width.saturating_sub(width) as f32) as u32,
-                y: (center_y - height as f32 / 2.0)
-                    .round()
-                    .clamp(0.0, page_height.saturating_sub(height) as f32)
-                    as u32,
-                width,
-                height,
-            }
-        };
-        let new_rect = NormRect {
-            x: new_pixels.x as f32 / page_width as f32,
-            y: new_pixels.y as f32 / page_height as f32,
-            w: new_pixels.width as f32 / page_width as f32,
-            h: new_pixels.height as f32 / page_height as f32,
-        };
-
-        let same_page = self.current_document_id == Some(self.crops[index].document_id)
-            && self.current_page == self.crops[index].page;
-        let thumb_source = if same_page {
-            self.make_thumbnail_source(new_rect)
-        } else {
-            None
-        };
-
-        let crop = &mut self.crops[index];
-        crop.rect = new_rect;
-        crop.transform.zoom = 1.0;
-        crop.thumb_source = thumb_source;
-
-        self.thumbnails.remove(&id);
-        self.detail_cache.remove(id);
-        self.detail_generation += 1;
-        self.detail_loading = None;
-        if self.crops[index].thumb_source.is_some() {
-            self.rebuild_crop_thumbnail(id);
-        } else {
-            self.hydrate_missing_thumbnails(cx);
-        }
-        self.request_detail_image(id, cx);
-        self.status = format!("Set the selection to the {:.0}% zoom.", zoom * 100.0);
-        self.mark_dirty(cx);
-        cx.notify();
     }
 
     fn begin_tilt_drag(&mut self, id: u64, position: Point<Pixels>, cx: &mut Context<Self>) {
@@ -2086,7 +2033,8 @@ impl CropScanApp {
         let Some(crop) = self.crops.iter_mut().find(|crop| crop.id == id) else {
             return;
         };
-        crop.transform.reset();
+        crop.transform.quarter_turns = 0;
+        crop.transform.tilt_degrees = 0.0;
         self.rebuild_crop_thumbnail(id);
         self.refresh_detail();
         self.status = "Reset the selection transformations.".into();
@@ -2101,7 +2049,7 @@ impl CropScanApp {
                 .and_then(|crop| {
                     crop.thumb_source
                         .as_ref()
-                        .map(|source| (source.clone(), crop.transform))
+                        .map(|source| (source.clone(), crop.render_transform()))
                 })
         else {
             self.thumbnails.remove(&id);
@@ -2125,7 +2073,7 @@ impl CropScanApp {
             .filter_map(|crop| {
                 crop.thumb_source
                     .as_ref()
-                    .map(|source| (crop.id, crop.transform, source.clone()))
+                    .map(|source| (crop.id, crop.render_transform(), source.clone()))
             })
             .collect::<Vec<_>>();
 
@@ -2166,7 +2114,7 @@ impl CropScanApp {
                 .crops
                 .iter()
                 .find(|crop| crop.id == crop_id)
-                .map(|crop| crop.rect)
+                .map(|crop| crop.effective_rect())
             else {
                 return;
             };
@@ -2196,7 +2144,7 @@ impl CropScanApp {
                 .crops
                 .iter()
                 .find(|crop| crop.id == crop_id)
-                .map(|crop| crop.rect)
+                .map(|crop| crop.effective_rect())
             else {
                 return;
             };
@@ -2576,6 +2524,7 @@ impl CropScanApp {
         };
 
         self.crops[index].rect = resize.current;
+        self.crops[index].transform.zoom = 1.0;
         self.crops[index].thumb_source = Some(thumb_source);
         self.detail_cache.remove(resize.crop_id);
         self.detail_generation += 1;
@@ -2627,6 +2576,7 @@ impl CropScanApp {
         };
 
         self.crops[index].rect = moving.current;
+        self.crops[index].transform.zoom = 1.0;
         self.crops[index].thumb_source = Some(thumb_source);
         self.detail_cache.remove(moving.crop_id);
         self.detail_generation += 1;
@@ -2643,7 +2593,7 @@ impl CropScanApp {
         innermost_crop_id(
             self.crops.iter().filter_map(|crop| {
                 (crop.document_id == document_id && crop.page == self.current_page)
-                    .then_some((crop.id, crop.rect))
+                    .then_some((crop.id, crop.effective_rect()))
             }),
             point,
         )
@@ -2661,8 +2611,8 @@ impl CropScanApp {
             self.crops
                 .iter()
                 .filter(|crop| crop.document_id == document_id && crop.page == self.current_page)
-                .filter(|crop| rect_contains_point(crop.rect, point))
-                .map(|crop| rect_area(crop.rect))
+                .filter(|crop| rect_contains_point(crop.effective_rect(), point))
+                .map(|crop| rect_area(crop.effective_rect()))
                 .min_by(f32::total_cmp)
         });
         let mut best: Option<(u64, CropHandle, f32, f32)> = None;
@@ -2671,8 +2621,9 @@ impl CropScanApp {
             if crop.document_id != document_id || crop.page != self.current_page {
                 continue;
             }
-            let crop_bounds = norm_to_bounds(image, crop.rect);
-            let area = rect_area(crop.rect);
+            let effective = crop.effective_rect();
+            let crop_bounds = norm_to_bounds(image, effective);
+            let area = rect_area(effective);
             // A handle from a selection that contains the innermost selection
             // must not steal the pointer from the selection under it.
             if innermost_area.is_some_and(|innermost| area > innermost) {
@@ -2718,10 +2669,11 @@ impl CropScanApp {
             {
                 continue;
             }
-            xs.push(crop.rect.x);
-            xs.push(crop.rect.x + crop.rect.w);
-            ys.push(crop.rect.y);
-            ys.push(crop.rect.y + crop.rect.h);
+            let effective = crop.effective_rect();
+            xs.push(effective.x);
+            xs.push(effective.x + effective.w);
+            ys.push(effective.y);
+            ys.push(effective.y + effective.h);
         }
         (xs, ys)
     }
@@ -3522,6 +3474,7 @@ impl CropScanApp {
             .iter()
             .map(|crop| {
                 let id = crop.id;
+                let viewing = self.open_selection == Some(id);
                 let thumbnail: AnyElement = match self.thumbnails.get(&id).cloned() {
                     Some(thumb) => img(ImageSource::Render(thumb))
                         .w(px(76.0))
@@ -3547,8 +3500,8 @@ impl CropScanApp {
                     .overflow_hidden()
                     .rounded_md()
                     .bg(theme.subtle_bg)
-                    .border_1()
-                    .border_color(theme.border)
+                    .border_2()
+                    .border_color(if viewing { theme.accent } else { theme.border })
                     .cursor_pointer()
                     .hover(move |style| style.border_color(theme.accent))
                     .on_click(cx.listener(move |this, _, _, cx| this.open_selection_page(id, cx)))
@@ -3634,6 +3587,7 @@ impl CropScanApp {
             .filter(|crop| crop.buffer == index)
             .map(|crop| {
                 let id = crop.id;
+                let viewing = self.open_selection == Some(id);
                 let thumbnail: AnyElement = match self.thumbnails.get(&id).cloned() {
                     Some(thumb) => img(ImageSource::Render(thumb))
                         .w(px(204.0))
@@ -3662,8 +3616,8 @@ impl CropScanApp {
                     .overflow_hidden()
                     .rounded_md()
                     .bg(theme.subtle_bg)
-                    .border_1()
-                    .border_color(theme.border)
+                    .border_2()
+                    .border_color(if viewing { theme.accent } else { theme.border })
                     .cursor_pointer()
                     .hover(move |style| style.border_color(theme.accent))
                     .on_click(cx.listener(move |this, _, _, cx| this.open_selection_page(id, cx)))
@@ -3797,10 +3751,163 @@ impl CropScanApp {
         };
 
         let zoom_fraction = ((transform.zoom - MIN_ZOOM) / (MAX_ZOOM - MIN_ZOOM)).clamp(0.0, 1.0);
-        let can_set_zoom = !self.busy && (transform.zoom - 1.0).abs() > 0.005;
         let tilt_fraction = ((transform.tilt_degrees + 45.0) / 90.0).clamp(0.0, 1.0);
         let zoom_slider = slider_track(self.zoom_slider_bounds.clone(), zoom_fraction, *theme);
         let tilt_slider = slider_track(self.tilt_slider_bounds.clone(), tilt_fraction, *theme);
+
+        let zone_card = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_3()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.panel_bg)
+            .text_color(theme.text)
+            .child(section_label("ZONE", theme))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .w(px(72.0))
+                            .text_xs()
+                            .text_color(theme.muted)
+                            .child("Zoom"),
+                    )
+                    .child(
+                        div()
+                            .w(px(64.0))
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("{:.0}%", transform.zoom * 100.0)),
+                    )
+                    .child(
+                        div()
+                            .id(("zoom-slider", id))
+                            .flex_1()
+                            .h(px(28.0))
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                    this.begin_zoom_drag(id, event.position, cx)
+                                }),
+                            )
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| this.finish_zoom_drag(cx)),
+                            )
+                            .on_mouse_up_out(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| this.finish_zoom_drag(cx)),
+                            )
+                            .child(zoom_slider),
+                    ),
+            );
+
+        let transformations_card =
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .p_3()
+                .rounded_md()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.panel_bg)
+                .text_color(theme.text)
+                .child(section_label("TRANSFORMATIONS", theme))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .w(px(72.0))
+                                .text_xs()
+                                .text_color(theme.muted)
+                                .child("Rotation"),
+                        )
+                        .child(
+                            action_button("-90", !self.busy, theme)
+                                .id(("selection-rotate-ccw", id))
+                                .when(!self.busy, |button| {
+                                    button.on_click(cx.listener(move |this, _, _, cx| {
+                                        this.rotate_crop(id, false, cx)
+                                    }))
+                                }),
+                        )
+                        .child(
+                            action_button("+90", !self.busy, theme)
+                                .id(("selection-rotate-cw", id))
+                                .when(!self.busy, |button| {
+                                    button.on_click(cx.listener(move |this, _, _, cx| {
+                                        this.rotate_crop(id, true, cx)
+                                    }))
+                                }),
+                        )
+                        .child(div().flex_1())
+                        .child(
+                            action_button("Reset", !self.busy, theme)
+                                .id(("selection-reset", id))
+                                .when(!self.busy, |button| {
+                                    button.on_click(cx.listener(move |this, _, _, cx| {
+                                        this.reset_crop_transform(id, cx)
+                                    }))
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            div()
+                                .w(px(72.0))
+                                .text_xs()
+                                .text_color(theme.muted)
+                                .child("Tilt"),
+                        )
+                        .child(
+                            div()
+                                .w(px(64.0))
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(format!("{:+.0} deg", transform.tilt_degrees)),
+                        )
+                        .child(
+                            div()
+                                .id(("tilt-slider", id))
+                                .flex_1()
+                                .h(px(28.0))
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                        this.begin_tilt_drag(id, event.position, cx)
+                                    }),
+                                )
+                                .on_mouse_up(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| this.finish_tilt_drag(cx)),
+                                )
+                                .on_mouse_up_out(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| this.finish_tilt_drag(cx)),
+                                )
+                                .child(tilt_slider),
+                        ),
+                );
 
         div()
             .flex_1()
@@ -3888,169 +3995,10 @@ impl CropScanApp {
                     .child(
                         div()
                             .flex()
-                            .flex_col()
+                            .items_start()
                             .gap_3()
-                            .p_3()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(theme.border)
-                            .bg(theme.panel_bg)
-                            .text_color(theme.text)
-                            .child(section_label("TRANSFORMATIONS", theme))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .w(px(72.0))
-                                            .text_xs()
-                                            .text_color(theme.muted)
-                                            .child("Rotation"),
-                                    )
-                                    .child(
-                                        action_button("-90", !self.busy, theme)
-                                            .id(("selection-rotate-ccw", id))
-                                            .when(!self.busy, |button| {
-                                                button.on_click(cx.listener(
-                                                    move |this, _, _, cx| {
-                                                        this.rotate_crop(id, false, cx)
-                                                    },
-                                                ))
-                                            }),
-                                    )
-                                    .child(
-                                        action_button("+90", !self.busy, theme)
-                                            .id(("selection-rotate-cw", id))
-                                            .when(!self.busy, |button| {
-                                                button.on_click(cx.listener(
-                                                    move |this, _, _, cx| {
-                                                        this.rotate_crop(id, true, cx)
-                                                    },
-                                                ))
-                                            }),
-                                    )
-                                    .child(div().flex_1())
-                                    .child(
-                                        action_button("Reset", !self.busy, theme)
-                                            .id(("selection-reset", id))
-                                            .when(!self.busy, |button| {
-                                                button.on_click(cx.listener(
-                                                    move |this, _, _, cx| {
-                                                        this.reset_crop_transform(id, cx)
-                                                    },
-                                                ))
-                                            }),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_3()
-                                    .child(
-                                        div()
-                                            .w(px(72.0))
-                                            .text_xs()
-                                            .text_color(theme.muted)
-                                            .child("Zoom"),
-                                    )
-                                    .child(
-                                        div()
-                                            .w(px(64.0))
-                                            .text_xs()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(format!("{:.0}%", transform.zoom * 100.0)),
-                                    )
-                                    .child(
-                                        div()
-                                            .id(("zoom-slider", id))
-                                            .flex_1()
-                                            .h(px(28.0))
-                                            .cursor_pointer()
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(
-                                                    move |this, event: &MouseDownEvent, _, cx| {
-                                                        this.begin_zoom_drag(id, event.position, cx)
-                                                    },
-                                                ),
-                                            )
-                                            .on_mouse_up(
-                                                MouseButton::Left,
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.finish_zoom_drag(cx)
-                                                }),
-                                            )
-                                            .on_mouse_up_out(
-                                                MouseButton::Left,
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.finish_zoom_drag(cx)
-                                                }),
-                                            )
-                                            .child(zoom_slider),
-                                    )
-                                    .child(
-                                        action_button("Set selection", can_set_zoom, theme)
-                                            .id(("selection-set-zoom", id))
-                                            .when(can_set_zoom, |button| {
-                                                button.on_click(cx.listener(
-                                                    move |this, _, _, cx| {
-                                                        this.set_selection_to_zoom(id, cx)
-                                                    },
-                                                ))
-                                            }),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_3()
-                                    .child(
-                                        div()
-                                            .w(px(72.0))
-                                            .text_xs()
-                                            .text_color(theme.muted)
-                                            .child("Tilt"),
-                                    )
-                                    .child(
-                                        div()
-                                            .w(px(64.0))
-                                            .text_xs()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(format!("{:+.0} deg", transform.tilt_degrees)),
-                                    )
-                                    .child(
-                                        div()
-                                            .id(("tilt-slider", id))
-                                            .flex_1()
-                                            .h(px(28.0))
-                                            .cursor_pointer()
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(
-                                                    move |this, event: &MouseDownEvent, _, cx| {
-                                                        this.begin_tilt_drag(id, event.position, cx)
-                                                    },
-                                                ),
-                                            )
-                                            .on_mouse_up(
-                                                MouseButton::Left,
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.finish_tilt_drag(cx)
-                                                }),
-                                            )
-                                            .on_mouse_up_out(
-                                                MouseButton::Left,
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.finish_tilt_drag(cx)
-                                                }),
-                                            )
-                                            .child(tilt_slider),
-                                    ),
-                            ),
+                            .child(zone_card)
+                            .child(transformations_card),
                     ),
             )
     }
@@ -4426,7 +4374,13 @@ impl CropScanApp {
                         highlighted,
                     )
                 } else {
-                    (crop.rect, crop.buffer, false, false, highlighted)
+                    (
+                        crop.effective_rect(),
+                        crop.buffer,
+                        false,
+                        false,
+                        highlighted,
+                    )
                 }
             })
             .collect::<Vec<_>>();
@@ -5155,17 +5109,16 @@ fn render_image(mut image: RgbaImage) -> Arc<RenderImage> {
 fn thumbnail_source_from_image(image: &RgbaImage, rect: NormRect) -> Option<ThumbSource> {
     let (page_width, page_height) = image.dimensions();
     let selection = rect.pixel_rect(page_width, page_height);
-    let expanded = expand_pixel_rect(selection, page_width, page_height, 1.0 / MIN_ZOOM);
-    if expanded.width == 0 || expanded.height == 0 {
+    if selection.width == 0 || selection.height == 0 {
         return None;
     }
 
     let region = image::imageops::crop_imm(
         image,
-        expanded.x,
-        expanded.y,
-        expanded.width,
-        expanded.height,
+        selection.x,
+        selection.y,
+        selection.width,
+        selection.height,
     )
     .to_image();
     let resized = downscale_to_fit(region, THUMBNAIL_SIDE);
@@ -5173,16 +5126,10 @@ fn thumbnail_source_from_image(image: &RgbaImage, rect: NormRect) -> Option<Thum
         return None;
     }
 
-    let resized_width = resized.width();
-    let resized_height = resized.height();
-    let scale_x = resized_width as f32 / expanded.width as f32;
-    let scale_y = resized_height as f32 / expanded.height as f32;
     Some(ThumbSource {
+        selection_width: resized.width(),
+        selection_height: resized.height(),
         image: Arc::new(resized),
-        selection_width: ((selection.width as f32 * scale_x).round() as u32)
-            .clamp(1, resized_width),
-        selection_height: ((selection.height as f32 * scale_y).round() as u32)
-            .clamp(1, resized_height),
     })
 }
 
@@ -5215,10 +5162,11 @@ fn save_crops(
         // whole page and throw most of it away. Multiple crops still share one
         // page render, which avoids decoding the page once per crop.
         if let [job] = page_jobs.as_slice() {
-            match pdf::render_page_selection(bytes, page, SAVE_SCALE, job.rect, 1.0 / MIN_ZOOM)
-                .and_then(|(bitmap, selection_width, selection_height)| {
+            match pdf::render_page_selection(bytes, page, SAVE_SCALE, job.rect, 1.0).and_then(
+                |(bitmap, selection_width, selection_height)| {
                     Ok((bitmap.to_rgba_image()?, selection_width, selection_height))
-                }) {
+                },
+            ) {
                 Ok((crop, selection_width, selection_height)) => save_crop(
                     crop,
                     selection_width,
@@ -5250,8 +5198,7 @@ fn save_crops(
         let (page_width, page_height) = page_image.dimensions();
         for job in page_jobs {
             let selection = job.rect.pixel_rect(page_width, page_height);
-            let expanded = expand_pixel_rect(selection, page_width, page_height, 1.0 / MIN_ZOOM);
-            if expanded.width == 0 || expanded.height == 0 {
+            if selection.width == 0 || selection.height == 0 {
                 report.errors.push(format!(
                     "crop {} on page {}: empty crop",
                     job.crop_id,
@@ -5261,10 +5208,10 @@ fn save_crops(
             }
             let crop = image::imageops::crop_imm(
                 &page_image,
-                expanded.x,
-                expanded.y,
-                expanded.width,
-                expanded.height,
+                selection.x,
+                selection.y,
+                selection.width,
+                selection.height,
             )
             .to_image();
             save_crop(

@@ -30,14 +30,15 @@ straightening.
   independently resizable accordions, with a draggable sidebar divider.
 - Opens the buffer page, which shows all selections as an image-only grid.
 - Navigates between the PDF, buffer, and selection views with back history.
-- Opens any selection in a full-page detail view with its own transformation
-  controls: -90/+90 rotation, an 80%–400% zoom slider, and a -45 to +45 degree
-  tilt slider. Zooming out below 100% reveals surrounding PDF pixels without
-  leaving the page, and **Set selection** bakes the current zoom into the
-  selection rectangle. The detail view re-renders that selection from the PDF at
-  the same 300 DPI used for export, so what you see is what gets written out.
+- Opens any selection in a full-page detail view with separate **Zone** and
+  **Transformations** sections. The zone's 80%–400% zoom slider changes the
+  selection on the PDF live, keeping the rendered image's aspect ratio equal to
+  the selection. Transformations provide -90/+90 rotation and a -45 to +45
+  degree tilt. The detail view re-renders the zone from the PDF at the same 300
+  DPI used for export, so what you see is what gets written out.
 - Shows live thumbnails of the transformed crops in the buffer, including
-  selections restored from a saved project.
+  selections restored from a saved project. The thumbnail for the selection
+  currently open in the detail view is outlined.
 - Renders page previews at the window's scale factor, so HiDPI displays show a
   crisp page instead of a stretched bitmap.
 - Saves every selection as a high-resolution PNG in one output directory.
@@ -113,7 +114,7 @@ document id, so importing several files with the same name is safe.
    another edge to snap to it.
 3. Use the **Buffer selections** accordion to browse selection thumbnails.
 4. Press **Open** to see the buffer image grid, then click any selection to open
-   the full-page detail view and set its rotation, tilt, and zoom. Selection
+   the full-page detail view and adjust its zone, rotation, and tilt. Selection
    thumbnails in the sidebar open the same view.
 5. Choose an output directory (defaults to `~/Pictures/CropScan`), then press
    **Save images**.
