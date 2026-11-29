@@ -6,11 +6,24 @@ impl CropScanApp {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Div {
-        let open = action_button("Open", !self.busy, theme)
-            .id("open-buffer")
-            .when(!self.busy, |button| {
-                button.on_click(cx.listener(|this, _, _, cx| this.open_buffer_page(0, cx)))
-            })
+        let selection_count = self.crops.len();
+        let open = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted)
+                    .child(format!("{selection_count}")),
+            )
+            .child(
+                action_button("Open", !self.busy, theme)
+                    .id("open-buffer")
+                    .when(!self.busy, |button| {
+                        button.on_click(cx.listener(|this, _, _, cx| this.open_buffer_page(0, cx)))
+                    }),
+            )
             .into_any_element();
         let header = accordion_header(
             "toggle-buffer-selections",
@@ -29,7 +42,6 @@ impl CropScanApp {
             return section;
         }
 
-        let selection_count = self.crops.len();
         let selection_tiles = self
             .crops
             .iter()
@@ -96,19 +108,6 @@ impl CropScanApp {
                 .max_h(px(self.accordion_height(AccordionKind::BufferSelections)))
                 .overflow_y_scroll()
                 .pr_1()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(section_label("SELECTIONS IN BUFFER", theme))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted)
-                                .child(format!("{selection_count}")),
-                        ),
-                )
                 .child(selections),
         );
         section.child(self.render_accordion_resizer(AccordionKind::BufferSelections, theme, cx))
