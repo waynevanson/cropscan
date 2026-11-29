@@ -373,6 +373,10 @@ pub struct CropScanApp {
     current_document_id: Option<u64>,
     next_document_id: u64,
     current_page: usize,
+    /// Last viewed page for each imported PDF. The current document's page is
+    /// mirrored in `current_page` while it is active.
+    document_pages: HashMap<u64, usize>,
+    hovered_document: Option<u64>,
     page_generation: u64,
     page_loading: bool,
     page_error: Option<String>,
@@ -461,6 +465,8 @@ impl CropScanApp {
             current_document_id: None,
             next_document_id: 1,
             current_page: 0,
+            document_pages: HashMap::new(),
+            hovered_document: None,
             page_generation: 0,
             page_loading: false,
             page_error: None,
@@ -797,6 +803,10 @@ impl CropScanApp {
             .active_page_count()
             .map(|page_count| loaded.current_page.min(page_count - 1))
             .unwrap_or(0);
+        self.document_pages.clear();
+        if let Some(document_id) = self.current_document_id {
+            self.document_pages.insert(document_id, self.current_page);
+        }
         self.project_dir = Some(loaded.dir.clone());
         if let Err(err) = window_state::save_recent_project(&loaded.dir) {
             log::warn!("failed to remember the recent project: {err:#}");
@@ -1015,8 +1025,10 @@ impl CropScanApp {
         }
 
         if let Some(document_id) = last_imported {
+            self.remember_current_page();
             self.current_document_id = Some(document_id);
             self.current_page = 0;
+            self.document_pages.insert(document_id, 0);
             self.open_selection = None;
             self.open_buffer = None;
             self.view_history.clear();
@@ -1066,6 +1078,7 @@ impl CropScanApp {
         };
         let was_current = self.current_document_id == Some(document_id);
         let removed_name = self.documents.remove(index).name;
+        self.document_pages.remove(&document_id);
         let removed_crops = self
             .crops
             .iter()
@@ -1084,7 +1097,10 @@ impl CropScanApp {
                 .documents
                 .get(index.min(self.documents.len().saturating_sub(1)))
                 .map(|document| document.id);
-            self.current_page = 0;
+            self.current_page = self
+                .current_document_id
+                .and_then(|id| self.document_pages.get(&id).copied())
+                .unwrap_or(0);
             if self.current_document_id.is_some() {
                 self.render_current_page(cx);
             } else {
@@ -1118,11 +1134,58 @@ impl CropScanApp {
             return;
         }
 
+        self.remember_current_page();
         self.current_document_id = Some(document_id);
-        self.current_page = 0;
+        self.current_page = self.document_pages.get(&document_id).copied().unwrap_or(0);
         self.open_selection = None;
         self.open_buffer = None;
         self.view_history.clear();
+        self.render_current_page(cx);
+        self.mark_dirty(cx);
+    }
+
+    fn remember_current_page(&mut self) {
+        if let Some(document_id) = self.current_document_id {
+            self.document_pages.insert(document_id, self.current_page);
+        }
+    }
+
+    fn document_page(&self, document_id: u64) -> usize {
+        if self.current_document_id == Some(document_id) {
+            self.current_page
+        } else {
+            self.document_pages.get(&document_id).copied().unwrap_or(0)
+        }
+    }
+
+    fn go_to_document_page(&mut self, document_id: u64, page: usize, cx: &mut Context<Self>) {
+        let Some(page_count) = self
+            .documents
+            .iter()
+            .find(|document| document.id == document_id)
+            .map(|document| document.page_sizes.len())
+        else {
+            return;
+        };
+        if page_count == 0 {
+            return;
+        }
+
+        let page = page.min(page_count - 1);
+        let changed = self.current_document_id != Some(document_id) || self.current_page != page;
+        if !changed && self.page_preview.is_some() {
+            return;
+        }
+
+        self.remember_current_page();
+        if self.current_document_id != Some(document_id) {
+            self.current_document_id = Some(document_id);
+            self.open_selection = None;
+            self.open_buffer = None;
+            self.view_history.clear();
+        }
+        self.current_page = page;
+        self.document_pages.insert(document_id, page);
         self.render_current_page(cx);
         self.mark_dirty(cx);
     }
@@ -1162,6 +1225,7 @@ impl CropScanApp {
         if self.current_page >= page_count {
             self.current_page = 0;
         }
+        self.document_pages.insert(document_id, self.current_page);
 
         let page = self.current_page;
         let scale = self.preview_scale;
@@ -1510,27 +1574,6 @@ impl CropScanApp {
         }
     }
 
-    fn previous_page(&mut self, cx: &mut Context<Self>) {
-        if self.current_page == 0 || self.active_page_count().is_none() {
-            return;
-        }
-        self.current_page -= 1;
-        self.render_current_page(cx);
-        self.mark_dirty(cx);
-    }
-
-    fn next_page(&mut self, cx: &mut Context<Self>) {
-        let Some(page_count) = self.active_page_count() else {
-            return;
-        };
-        if self.current_page + 1 >= page_count {
-            return;
-        }
-        self.current_page += 1;
-        self.render_current_page(cx);
-        self.mark_dirty(cx);
-    }
-
     fn reveal_crop_page(&mut self, document_id: u64, page: usize, cx: &mut Context<Self>) {
         let Some(document) = self
             .documents
@@ -1547,8 +1590,10 @@ impl CropScanApp {
         if self.open_selection.is_some() || self.open_buffer.is_some() {
             self.push_current_view();
         }
+        self.remember_current_page();
         self.current_document_id = Some(document_id);
         self.current_page = page;
+        self.document_pages.insert(document_id, page);
         self.open_selection = None;
         self.open_buffer = None;
         if changed || self.page_preview.is_none() {
@@ -2992,7 +3037,7 @@ impl CropScanApp {
             .children(window_buttons)
     }
 
-    fn render_sidebar(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    fn render_sidebar(&self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Div {
         let content = div()
             .flex()
             .flex_col()
@@ -3000,7 +3045,7 @@ impl CropScanApp {
             .p_4()
             .text_color(theme.text)
             .child(self.render_project_output_accordion(theme, cx))
-            .child(self.render_pdfs_accordion(theme, cx))
+            .child(self.render_pdfs_accordion(theme, window, cx))
             .child(self.render_buffer_selections_accordion(theme, cx));
 
         div()
@@ -3260,7 +3305,7 @@ impl CropScanApp {
         section
     }
 
-    fn render_pdfs_accordion(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    fn render_pdfs_accordion(&self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Div {
         let import = action_button("Import...", !self.busy, theme)
             .id("import-pdf")
             .when(!self.busy, |button| {
@@ -3284,18 +3329,59 @@ impl CropScanApp {
             return section;
         }
 
+        let max_page_digits = self
+            .documents
+            .iter()
+            .map(|document| document.page_sizes.len().max(1).to_string().len())
+            .max()
+            .unwrap_or(1);
+        let page_font_size = window.rem_size() * 0.75;
+        let page_font_id = window.text_system().resolve_font(&gpui::Font::default());
+        let number_width = window
+            .text_system()
+            .ch_advance(page_font_id, page_font_size)
+            .unwrap_or(px(7.0))
+            * max_page_digits as f32;
+
         let mut document_rows = Vec::new();
         for (index, document) in self.documents.iter().enumerate() {
             let document_id = document.id;
             let selected = self.current_document_id == Some(document_id);
             let color = buffer_color(index);
-            let page_count = document.page_sizes.len();
+            let page_count = document.page_sizes.len().max(1);
+            let current_page = self.document_page(document_id).min(page_count - 1);
             let name = document.name.clone();
-            let selection_count = self
-                .crops
-                .iter()
-                .filter(|crop| crop.document_id == document_id)
-                .count();
+            let can_previous = current_page > 0;
+            let can_next = current_page + 1 < page_count;
+            let show_nav = selected || self.hovered_document == Some(document_id);
+
+            let previous =
+                icon_button("<", can_previous, theme).id(("previous-document-page", document_id));
+            let previous = if can_previous {
+                previous.on_click(cx.listener(move |this, _, _, cx| {
+                    this.go_to_document_page(document_id, current_page - 1, cx)
+                }))
+            } else {
+                previous
+            };
+
+            let next = icon_button(">", can_next, theme).id(("next-document-page", document_id));
+            let next = if can_next {
+                next.on_click(cx.listener(move |this, _, _, cx| {
+                    this.go_to_document_page(document_id, current_page + 1, cx)
+                }))
+            } else {
+                next
+            };
+
+            let remove = icon_button("x", !self.busy, theme).id(("remove-document", document_id));
+            let remove = if self.busy {
+                remove
+            } else {
+                remove.on_click(
+                    cx.listener(move |this, _, _, cx| this.remove_document(document_id, cx)),
+                )
+            };
 
             let row =
                 div()
@@ -3317,6 +3403,19 @@ impl CropScanApp {
                     } else {
                         theme.subtle_bg
                     })
+                    .on_hover(cx.listener(move |this, hovered, _, cx| {
+                        let next = if *hovered {
+                            Some(document_id)
+                        } else if this.hovered_document == Some(document_id) {
+                            None
+                        } else {
+                            this.hovered_document
+                        };
+                        if next != this.hovered_document {
+                            this.hovered_document = next;
+                            cx.notify();
+                        }
+                    }))
                     .child(
                         div()
                             .id(("select-document", document_id))
@@ -3332,36 +3431,45 @@ impl CropScanApp {
                             .child(div().w(px(9.0)).h(px(9.0)).rounded_full().bg(color))
                             .child(
                                 div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .truncate()
-                                            .child(name),
-                                    )
-                                    .child(div().text_xs().text_color(theme.muted).child(format!(
-                                        "{} page{} · {} crop{}",
-                                        page_count,
-                                        if page_count == 1 { "" } else { "s" },
-                                        selection_count,
-                                        if selection_count == 1 { "" } else { "s" }
-                                    ))),
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .truncate()
+                                    .child(name),
                             ),
                     )
-                    .child(
-                        action_button("Remove", !self.busy, theme)
-                            .id(("remove-document", document_id))
-                            .when(!self.busy, |button| {
-                                button.on_click(cx.listener(move |this, _, _, cx| {
-                                    this.remove_document(document_id, cx)
-                                }))
-                            }),
-                    )
+                    .when(show_nav, |row| {
+                        row.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(previous)
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .text_xs()
+                                        .child(
+                                            div()
+                                                .w(number_width)
+                                                .text_right()
+                                                .text_color(theme.text)
+                                                .child(format!("{}", current_page + 1)),
+                                        )
+                                        .child(div().text_color(theme.muted).child("/"))
+                                        .child(
+                                            div()
+                                                .w(number_width)
+                                                .text_right()
+                                                .text_color(theme.muted)
+                                                .child(format!("{page_count}")),
+                                        ),
+                                )
+                                .child(next),
+                        )
+                    })
+                    .when(selected, |row| row.child(remove))
                     .into_any_element();
             document_rows.push(row);
         }
@@ -3957,39 +4065,13 @@ impl CropScanApp {
         if let Some(index) = self.open_buffer.filter(|index| *index < self.buffers.len()) {
             return self.render_buffer_page(index, theme, cx);
         }
-        let has_documents = !self.documents.is_empty();
-        let has_previous = has_documents && self.current_page > 0;
-        let Some(page_count) = self.active_page_count() else {
+        if self.active_page_count().is_none() {
             return self.render_main_without_pages(theme, cx);
-        };
-        let has_next = self.current_page + 1 < page_count;
+        }
         let document_name = self
             .active_document()
-            .map(|document| document.name.as_str())
-            .unwrap_or("PDF");
-        let page_label = format!(
-            "{} · Page {} of {}",
-            document_name,
-            self.current_page + 1,
-            page_count
-        );
-
-        let previous = action_button("< Previous", has_previous, theme);
-        let previous = if has_previous {
-            previous
-                .id("previous-page")
-                .on_click(cx.listener(|this, _, _, cx| this.previous_page(cx)))
-        } else {
-            previous.id("previous-page")
-        };
-
-        let next = action_button("Next >", has_next, theme);
-        let next = if has_next {
-            next.id("next-page")
-                .on_click(cx.listener(|this, _, _, cx| this.next_page(cx)))
-        } else {
-            next.id("next-page")
-        };
+            .map(|document| document.name.clone())
+            .unwrap_or_else(|| "PDF".to_string());
 
         let save = self.render_save_button(theme, cx);
         let back = (!self.view_history.is_empty()).then(|| {
@@ -4018,16 +4100,14 @@ impl CropScanApp {
                     .border_color(theme.border)
                     .text_color(theme.text)
                     .children(back)
-                    .child(previous)
                     .child(
                         div()
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .min_w_0()
                             .truncate()
-                            .child(page_label),
+                            .child(document_name),
                     )
-                    .child(next)
                     .child(div().flex_1())
                     .child(div().text_xs().text_color(theme.muted).child(
                         "Drag to crop, drag handles to resize, drag inside to move. Shift snaps to edges.",
@@ -4447,7 +4527,7 @@ impl Render for CropScanApp {
             self.last_title = Some(title);
         }
 
-        let sidebar = self.render_sidebar(&theme, cx);
+        let sidebar = self.render_sidebar(&theme, window, cx);
         let main = self.render_main(&theme, cx);
         let body = div()
             .flex_1()
@@ -4874,6 +4954,32 @@ fn slider_track(
     )
     .size_full()
     .into_any_element()
+}
+
+fn icon_button(label: &'static str, enabled: bool, theme: &Theme) -> Div {
+    let button = div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(px(22.0))
+        .h(px(22.0))
+        .rounded_md()
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.panel_bg)
+        .text_xs()
+        .line_height(px(22.0))
+        .text_center()
+        .text_color(theme.text)
+        .child(label);
+
+    if enabled {
+        button
+            .cursor_pointer()
+            .hover(move |style| style.bg(theme.hover))
+    } else {
+        button.opacity(0.4)
+    }
 }
 
 fn action_button(label: impl Into<SharedString>, enabled: bool, theme: &Theme) -> Div {

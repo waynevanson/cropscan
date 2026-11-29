@@ -9,6 +9,8 @@ straightening.
 ## What it does
 
 - Keeps a **project** on disk with any number of imported PDFs.
+- Puts page navigation, page numbers, and removal controls on every PDF row in
+  the **PDF FILES** accordion. Each PDF remembers the page it was last on.
 - Lets you drag any number of rectangular crops on any page of any PDF.
 - Lets you move any crop by dragging inside it, and resize it by dragging its
   corner or edge handles.
@@ -102,7 +104,8 @@ document id, so importing several files with the same name is safe.
 ## Controls
 
 1. Import one or more PDFs with **Import PDF...**. Switch between them in the
-   **PDF FILES** accordion.
+   **PDF FILES** accordion. Hover a PDF row or select it to reveal the `<` and
+   `>` page controls. The `x` remove button appears on the selected row.
 2. Draw a crop by dragging on the page. It is added to the currently selected
    buffer. Drag inside a crop to move it, or drag its handles to resize it.
    Releasing over the background around the page finishes the crop or resize.
