@@ -66,6 +66,7 @@ pub(super) fn norm_to_bounds(image_bounds: Bounds<Pixels>, rect: NormRect) -> Bo
 pub(super) fn paint_tilt_rect(
     window: &mut Window,
     bounds: Bounds<Pixels>,
+    quarter_turns: u8,
     degrees: f32,
     color: Hsla,
 ) {
@@ -78,14 +79,23 @@ pub(super) fn paint_tilt_rect(
         return;
     }
 
-    let theta = degrees.to_radians();
+    // Tilt is applied after quarter turns, so the overlay angle and the base
+    // rectangle both need to follow the selection's rotation. The viewer shows
+    // the tilt with the opposite sign from the page-space overlay.
+    let turns = quarter_turns % 4;
+    let theta = turns as f32 * std::f32::consts::FRAC_PI_2 - degrees.to_radians();
+    let (base_width, base_height) = if turns % 2 == 0 {
+        (width, height)
+    } else {
+        (height, width)
+    };
     let cos = theta.cos().abs();
     let sin = theta.sin().abs();
-    let max_scale_x = width / (width * cos + height * sin);
-    let max_scale_y = height / (width * sin + height * cos);
+    let max_scale_x = width / (base_width * cos + base_height * sin);
+    let max_scale_y = height / (base_width * sin + base_height * cos);
     let scale = max_scale_x.min(max_scale_y).min(1.0) * 0.999;
-    let half_width = width * scale / 2.0;
-    let half_height = height * scale / 2.0;
+    let half_width = base_width * scale / 2.0;
+    let half_height = base_height * scale / 2.0;
     let center = bounds.center();
     let cos = theta.cos();
     let sin = theta.sin();

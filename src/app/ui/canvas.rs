@@ -152,6 +152,7 @@ impl CropScanApp {
                 if let Some(moving) = active_move.filter(|moving| moving.crop_id == crop.id) {
                     (
                         moving.current,
+                        crop.transform.quarter_turns,
                         crop.transform.tilt_degrees,
                         crop.buffer,
                         moving.out_of_bounds,
@@ -163,6 +164,7 @@ impl CropScanApp {
                 {
                     (
                         resize.current,
+                        crop.transform.quarter_turns,
                         crop.transform.tilt_degrees,
                         crop.buffer,
                         resize.out_of_bounds,
@@ -172,6 +174,7 @@ impl CropScanApp {
                 } else {
                     (
                         crop.effective_rect(),
+                        crop.transform.quarter_turns,
                         crop.transform.tilt_degrees,
                         crop.buffer,
                         false,
@@ -205,8 +208,15 @@ impl CropScanApp {
                     false,
                 );
 
-                for (rect, tilt_degrees, buffer_index, out_of_bounds, invalid, highlighted) in
-                    &crops
+                for (
+                    rect,
+                    quarter_turns,
+                    tilt_degrees,
+                    buffer_index,
+                    out_of_bounds,
+                    invalid,
+                    highlighted,
+                ) in &crops
                 {
                     let crop_bounds = norm_to_bounds(image_bounds, *rect);
                     let color = if *out_of_bounds {
@@ -234,7 +244,7 @@ impl CropScanApp {
                             BorderStyle::Solid,
                         ));
                     }
-                    paint_tilt_rect(window, crop_bounds, *tilt_degrees, color);
+                    paint_tilt_rect(window, crop_bounds, *quarter_turns, *tilt_degrees, color);
                     paint_crop_handles(window, crop_bounds, color);
                 }
 
