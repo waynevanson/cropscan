@@ -1,0 +1,178 @@
+use super::*;
+
+#[test]
+fn resizing_top_left_moves_only_its_edges() {
+    let rect = resized_rect(
+        NormRect {
+            x: 0.2,
+            y: 0.2,
+            w: 0.4,
+            h: 0.4,
+        },
+        CropHandle::TopLeft,
+        NormPoint { x: -0.1, y: -0.1 },
+        0.01,
+        0.01,
+    );
+    assert!((rect.x - 0.1).abs() < 1e-6);
+    assert!((rect.y - 0.1).abs() < 1e-6);
+    assert!((rect.w - 0.5).abs() < 1e-6);
+    assert!((rect.h - 0.5).abs() < 1e-6);
+}
+
+#[test]
+fn resizing_is_clamped_to_the_page_and_minimum_size() {
+    let rect = resized_rect(
+        NormRect {
+            x: 0.1,
+            y: 0.1,
+            w: 0.2,
+            h: 0.2,
+        },
+        CropHandle::BottomRight,
+        NormPoint { x: 5.0, y: 5.0 },
+        0.01,
+        0.01,
+    );
+    assert!((rect.x + rect.w - 1.0).abs() < 1e-6);
+    assert!((rect.y + rect.h - 1.0).abs() < 1e-6);
+
+    let collapsed = resized_rect(
+        NormRect {
+            x: 0.1,
+            y: 0.1,
+            w: 0.2,
+            h: 0.2,
+        },
+        CropHandle::BottomRight,
+        NormPoint { x: -5.0, y: -5.0 },
+        0.01,
+        0.01,
+    );
+    assert!((collapsed.w - 0.01).abs() < 1e-6);
+    assert!((collapsed.h - 0.01).abs() < 1e-6);
+}
+
+#[test]
+fn dragging_the_selection_image_moves_the_zone_with_rotation() {
+    let unrotated = selection_pan_delta(0, 0.1, -0.2, 0.5, 0.25);
+    assert!((unrotated.x + 0.05).abs() < 1e-6);
+    assert!((unrotated.y - 0.05).abs() < 1e-6);
+
+    let quarter_turned = selection_pan_delta(1, 0.1, -0.2, 0.5, 0.25);
+    assert!((quarter_turned.x - 0.05).abs() < 1e-6);
+    assert!((quarter_turned.y - 0.05).abs() < 1e-6);
+
+    let half_turned = selection_pan_delta(2, 0.1, -0.2, 0.5, 0.25);
+    assert!((half_turned.x - 0.05).abs() < 1e-6);
+    assert!((half_turned.y + 0.05).abs() < 1e-6);
+}
+
+#[test]
+fn overlapping_selections_pick_the_innermost_one() {
+    let outer = NormRect {
+        x: 0.1,
+        y: 0.1,
+        w: 0.8,
+        h: 0.8,
+    };
+    let inner = NormRect {
+        x: 0.3,
+        y: 0.3,
+        w: 0.2,
+        h: 0.2,
+    };
+    let point = NormPoint { x: 0.4, y: 0.4 };
+
+    assert_eq!(innermost_crop_id([(1, outer), (2, inner)], point), Some(2));
+    assert_eq!(
+        innermost_crop_id([(1, outer), (2, inner)], NormPoint { x: 0.05, y: 0.05 }),
+        None
+    );
+    assert_eq!(
+        innermost_crop_id([(1, outer), (2, inner)], NormPoint { x: 0.15, y: 0.15 }),
+        Some(1)
+    );
+}
+
+#[test]
+fn equally_sized_overlaps_prefer_the_newest_selection() {
+    let rect = NormRect {
+        x: 0.2,
+        y: 0.2,
+        w: 0.4,
+        h: 0.4,
+    };
+    let point = NormPoint { x: 0.3, y: 0.3 };
+
+    assert_eq!(innermost_crop_id([(4, rect), (9, rect)], point), Some(9));
+}
+
+#[test]
+fn moving_a_rect_keeps_it_inside_the_page() {
+    let rect = moved_rect(
+        NormRect {
+            x: 0.2,
+            y: 0.3,
+            w: 0.3,
+            h: 0.2,
+        },
+        NormPoint { x: 0.1, y: 0.1 },
+    );
+    assert!((rect.x - 0.3).abs() < 1e-6);
+    assert!((rect.y - 0.4).abs() < 1e-6);
+
+    let clamped = moved_rect(
+        NormRect {
+            x: 0.2,
+            y: 0.3,
+            w: 0.3,
+            h: 0.2,
+        },
+        NormPoint { x: 5.0, y: -5.0 },
+    );
+    assert!((clamped.x - 0.7).abs() < 1e-6);
+    assert!(clamped.y.abs() < 1e-6);
+    assert!((clamped.w - 0.3).abs() < 1e-6);
+    assert!((clamped.h - 0.2).abs() < 1e-6);
+}
+
+#[test]
+fn shift_snapping_uses_nearby_edges() {
+    let snap = SnapLines {
+        xs: &[0.0, 0.5, 1.0],
+        ys: &[0.0, 0.4, 1.0],
+        threshold_x: 0.02,
+        threshold_y: 0.02,
+    };
+
+    let point = snapped_point(NormPoint { x: 0.51, y: 0.39 }, snap);
+    assert!((point.x - 0.5).abs() < 1e-6);
+    assert!((point.y - 0.4).abs() < 1e-6);
+
+    let resized = snapped_resized_rect(
+        NormRect {
+            x: 0.2,
+            y: 0.2,
+            w: 0.31,
+            h: 0.19,
+        },
+        CropHandle::BottomRight,
+        snap,
+        0.01,
+        0.01,
+    );
+    assert!((resized.x + resized.w - 0.5).abs() < 1e-6);
+    assert!((resized.y + resized.h - 0.4).abs() < 1e-6);
+
+    let moved = snapped_moved_rect(
+        NormRect {
+            x: 0.18,
+            y: 0.2,
+            w: 0.3,
+            h: 0.2,
+        },
+        snap,
+    );
+    assert!((moved.x - 0.2).abs() < 1e-6);
+}
