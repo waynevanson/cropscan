@@ -280,6 +280,12 @@ struct CropMove {
     out_of_bounds: bool,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct CanvasContextMenu {
+    crop_id: u64,
+    position: Point<Pixels>,
+}
+
 #[derive(Clone)]
 struct SaveJob {
     crop_id: u64,
@@ -394,6 +400,7 @@ pub struct CropScanApp {
     active_move: Option<CropMove>,
     hover_handle: Option<(u64, CropHandle)>,
     hover_crop: Option<u64>,
+    context_menu: Option<CanvasContextMenu>,
     canvas_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     tilt_slider_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     tilt_drag_crop: Option<u64>,
@@ -472,6 +479,7 @@ impl CropScanApp {
             active_move: None,
             hover_handle: None,
             hover_crop: None,
+            context_menu: None,
             canvas_bounds: Rc::new(RefCell::new(None)),
             tilt_slider_bounds: Rc::new(RefCell::new(None)),
             tilt_drag_crop: None,
@@ -803,6 +811,7 @@ impl CropScanApp {
         self.active_move = None;
         self.hover_handle = None;
         self.hover_crop = None;
+        self.context_menu = None;
         self.tilt_drag_crop = None;
         self.tilt_slider_bounds.borrow_mut().take();
         self.zoom_drag_crop = None;
@@ -1088,6 +1097,7 @@ impl CropScanApp {
                 self.active_move = None;
                 self.hover_handle = None;
                 self.hover_crop = None;
+                self.context_menu = None;
             }
         }
 
@@ -1144,6 +1154,7 @@ impl CropScanApp {
             self.active_move = None;
             self.hover_handle = None;
             self.hover_crop = None;
+            self.context_menu = None;
             cx.notify();
             return;
         };
@@ -1165,6 +1176,7 @@ impl CropScanApp {
         self.active_move = None;
         self.hover_handle = None;
         self.hover_crop = None;
+        self.context_menu = None;
         cx.notify();
 
         cx.spawn(async move |this, cx| {
@@ -1768,6 +1780,7 @@ impl CropScanApp {
         self.active_move = None;
         self.hover_handle = None;
         self.hover_crop = None;
+        self.context_menu = None;
         self.status = format!(
             "Showing all {} selection(s) in {}.",
             self.buffer_crop_count(index),
@@ -2096,6 +2109,10 @@ impl CropScanApp {
             return;
         }
 
+        if self.context_menu.take().is_some() {
+            cx.notify();
+        }
+
         if let Some((crop_id, handle)) = self.crop_handle_at(event.position) {
             let Some(start) = self.normalised_raw(event.position) else {
                 return;
@@ -2172,6 +2189,32 @@ impl CropScanApp {
         cx.notify();
     }
 
+    fn on_page_right_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy || self.page_preview.is_none() {
+            return;
+        }
+
+        let crop_id = self.crop_at(event.position);
+        self.context_menu = crop_id.map(|crop_id| CanvasContextMenu {
+            crop_id,
+            position: event.position,
+        });
+        self.pending_drag = None;
+        self.active_resize = None;
+        self.active_move = None;
+        self.hover_handle = None;
+        self.hover_crop = crop_id;
+        if crop_id.is_some() {
+            self.status = "Choose an action for this selection.".into();
+        }
+        cx.notify();
+    }
+
     fn on_page_mouse_move(
         &mut self,
         event: &MouseMoveEvent,
@@ -2204,11 +2247,9 @@ impl CropScanApp {
         }
 
         if let Some(mut resize) = self.active_resize {
-            let outside = self.pointer_outside_page(event.position);
-            resize.out_of_bounds = outside;
-            if outside {
-                resize.current = resize.original;
-            } else if let Some(position) = self.normalised_raw(event.position) {
+            // Clamp to the page so a resize can be finished by releasing over
+            // the surrounding canvas, not just over the printed page itself.
+            if let Some(position) = self.normalised_at(event.position, true) {
                 let delta = NormPoint {
                     x: position.x - resize.start.x,
                     y: position.y - resize.start.y,
@@ -2235,6 +2276,7 @@ impl CropScanApp {
                     rect
                 };
             }
+            resize.out_of_bounds = false;
             self.active_resize = Some(resize);
             cx.notify();
             return;
@@ -2422,12 +2464,18 @@ impl CropScanApp {
         let Some(mut resize) = self.active_resize.take() else {
             return;
         };
-        if self.pointer_outside_page(position) {
+        // Releasing over the canvas around the page finishes the resize with
+        // the rectangle clamped to the page. Only leaving the canvas cancels.
+        let inside_canvas = self
+            .canvas_bounds
+            .borrow()
+            .is_some_and(|bounds| bounds.contains(&position));
+        if !inside_canvas {
             self.status = "Resize cancelled: the selection returned to its previous area.".into();
             cx.notify();
             return;
         }
-        if let Some(position) = self.normalised_raw(position) {
+        if let Some(position) = self.normalised_at(position, true) {
             let delta = NormPoint {
                 x: position.x - resize.start.x,
                 y: position.y - resize.start.y,
@@ -2547,18 +2595,13 @@ impl CropScanApp {
         let point = self.normalised_at(position, false)?;
         let document_id = self.current_document_id?;
 
-        for crop in self.crops.iter().rev() {
-            if crop.document_id == document_id
-                && crop.page == self.current_page
-                && point.x >= crop.rect.x
-                && point.x <= crop.rect.x + crop.rect.w
-                && point.y >= crop.rect.y
-                && point.y <= crop.rect.y + crop.rect.h
-            {
-                return Some(crop.id);
-            }
-        }
-        None
+        innermost_crop_id(
+            self.crops.iter().filter_map(|crop| {
+                (crop.document_id == document_id && crop.page == self.current_page)
+                    .then_some((crop.id, crop.rect))
+            }),
+            point,
+        )
     }
 
     fn crop_handle_at(&self, position: Point<Pixels>) -> Option<(u64, CropHandle)> {
@@ -2569,22 +2612,51 @@ impl CropScanApp {
         let x = position.x.as_f32();
         let y = position.y.as_f32();
         const HIT_RADIUS: f32 = 10.0;
+        let innermost_area = self.normalised_at(position, false).and_then(|point| {
+            self.crops
+                .iter()
+                .filter(|crop| crop.document_id == document_id && crop.page == self.current_page)
+                .filter(|crop| rect_contains_point(crop.rect, point))
+                .map(|crop| rect_area(crop.rect))
+                .min_by(f32::total_cmp)
+        });
+        let mut best: Option<(u64, CropHandle, f32, f32)> = None;
 
         for crop in self.crops.iter().rev() {
             if crop.document_id != document_id || crop.page != self.current_page {
                 continue;
             }
             let crop_bounds = norm_to_bounds(image, crop.rect);
+            let area = rect_area(crop.rect);
+            // A handle from a selection that contains the innermost selection
+            // must not steal the pointer from the selection under it.
+            if innermost_area.is_some_and(|innermost| area > innermost) {
+                continue;
+            }
             for handle in CropHandle::ALL {
                 let center = crop_handle_center(crop_bounds, handle);
-                if (x - center.x.as_f32()).abs() <= HIT_RADIUS
-                    && (y - center.y.as_f32()).abs() <= HIT_RADIUS
-                {
-                    return Some((crop.id, handle));
+                let dx = x - center.x.as_f32();
+                let dy = y - center.y.as_f32();
+                if dx.abs() > HIT_RADIUS || dy.abs() > HIT_RADIUS {
+                    continue;
+                }
+
+                let distance = dx * dx + dy * dy;
+                let replace = match best {
+                    None => true,
+                    Some((best_id, _, best_area, best_distance)) => {
+                        area < best_area
+                            || (area == best_area
+                                && (distance < best_distance
+                                    || (distance == best_distance && crop.id > best_id)))
+                    }
+                };
+                if replace {
+                    best = Some((crop.id, handle, area, distance));
                 }
             }
         }
-        None
+        best.map(|(id, handle, _, _)| (id, handle))
     }
 
     fn snap_targets(&self, exclude: Option<u64>) -> (Vec<f32>, Vec<f32>) {
@@ -4104,10 +4176,127 @@ impl CropScanApp {
                 .into_any_element();
         }
 
-        self.page_canvas(cx)
+        self.page_canvas(theme, cx)
     }
 
-    fn page_canvas(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_canvas_context_menu(
+        &self,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let menu = self.context_menu?;
+        let crop = self.crops.iter().find(|crop| crop.id == menu.crop_id)?;
+        let crop_id = crop.id;
+        let buffer_index = crop.buffer;
+        let buffer_name = self
+            .buffers
+            .get(buffer_index)
+            .map(|buffer| buffer.name.clone())
+            .unwrap_or_else(|| "Buffer".into());
+        let page = crop.page + 1;
+
+        const MENU_WIDTH: f32 = 240.0;
+        const MENU_HEIGHT: f32 = 116.0;
+        const MARGIN: f32 = 8.0;
+        let viewport = window.viewport_size();
+        let x = menu
+            .position
+            .x
+            .min(viewport.width - px(MENU_WIDTH + MARGIN))
+            .max(px(MARGIN));
+        let y = menu
+            .position
+            .y
+            .min(viewport.height - px(MENU_HEIGHT + MARGIN))
+            .max(px(MARGIN));
+
+        let dismiss_left = cx.listener(|this, _, _, cx| {
+            if this.context_menu.take().is_some() {
+                cx.notify();
+            }
+        });
+        let reopen_right = cx.listener(Self::on_page_right_mouse_down);
+        let navigate = action_button("Navigate to selection", true, theme)
+            .id("context-navigate-selection")
+            .w_full()
+            .justify_start()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.context_menu = None;
+                this.open_selection_page(crop_id, cx);
+            }));
+        let delete = action_button("Delete selection", true, theme)
+            .id("context-delete-selection")
+            .w_full()
+            .justify_start()
+            .text_color(theme.error)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.context_menu = None;
+                this.remove_crop(crop_id, cx);
+            }));
+
+        let menu_element = div()
+            .id("canvas-context-menu")
+            .absolute()
+            .left(x)
+            .top(y)
+            .w(px(MENU_WIDTH))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_1()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.panel_bg)
+            .text_color(theme.text)
+            .shadow_lg()
+            .occlude()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .child(
+                        div()
+                            .w(px(8.0))
+                            .h(px(8.0))
+                            .rounded_full()
+                            .bg(buffer_color(buffer_index)),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted)
+                            .child(format!("{buffer_name} · Page {page}")),
+                    ),
+            )
+            .child(div().h(px(1.0)).bg(theme.border))
+            .child(navigate)
+            .child(delete);
+
+        Some(
+            div()
+                .id("canvas-context-menu-overlay")
+                .absolute()
+                .inset_0()
+                .child(
+                    div()
+                        .id("canvas-context-menu-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, dismiss_left)
+                        .on_mouse_down(MouseButton::Right, reopen_right),
+                )
+                .child(menu_element)
+                .into_any_element(),
+        )
+    }
+
+    fn page_canvas(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let Some(preview) = self.page_preview.as_ref() else {
             return div().into_any_element();
         };
@@ -4126,13 +4315,26 @@ impl CropScanApp {
                     .is_too_small(preview.bitmap.width(), preview.bitmap.height())
             })
             .unwrap_or(false);
+        let highlighted_crop = self
+            .context_menu
+            .map(|menu| menu.crop_id)
+            .or_else(|| self.hover_handle.map(|(id, _)| id))
+            .or(self.hover_crop);
+        let hover_color = theme.accent;
         let crops = self
             .crops
             .iter()
             .filter(|crop| crop.document_id == document_id && crop.page == self.current_page)
             .map(|crop| {
+                let highlighted = Some(crop.id) == highlighted_crop;
                 if let Some(moving) = active_move.filter(|moving| moving.crop_id == crop.id) {
-                    (moving.current, crop.buffer, moving.out_of_bounds, false)
+                    (
+                        moving.current,
+                        crop.buffer,
+                        moving.out_of_bounds,
+                        false,
+                        highlighted,
+                    )
                 } else if let Some(resize) =
                     active_resize.filter(|resize| resize.crop_id == crop.id)
                 {
@@ -4141,9 +4343,10 @@ impl CropScanApp {
                         crop.buffer,
                         resize.out_of_bounds,
                         resize_too_small,
+                        highlighted,
                     )
                 } else {
-                    (crop.rect, crop.buffer, false, false)
+                    (crop.rect, crop.buffer, false, false, highlighted)
                 }
             })
             .collect::<Vec<_>>();
@@ -4171,18 +4374,33 @@ impl CropScanApp {
                     false,
                 );
 
-                for (rect, buffer_index, out_of_bounds, invalid) in &crops {
+                for (rect, buffer_index, out_of_bounds, invalid, highlighted) in &crops {
                     let crop_bounds = norm_to_bounds(image_bounds, *rect);
                     let color = if *out_of_bounds {
                         color(0x9ca3af)
                     } else if *invalid {
                         color(0xef4444)
+                    } else if *highlighted {
+                        hover_color
                     } else {
                         buffer_color(*buffer_index)
                     };
-                    let fill_opacity = if *out_of_bounds { 0.32 } else { 0.12 };
+                    let fill_opacity = if *out_of_bounds {
+                        0.32
+                    } else if *highlighted {
+                        0.2
+                    } else {
+                        0.12
+                    };
                     window.paint_quad(fill(crop_bounds, color.opacity(fill_opacity)));
                     window.paint_quad(outline(crop_bounds, color, BorderStyle::Solid));
+                    if *highlighted {
+                        window.paint_quad(outline(
+                            crop_bounds.inset(px(1.0)),
+                            hover_color,
+                            BorderStyle::Solid,
+                        ));
+                    }
                     paint_crop_handles(window, crop_bounds, color);
                 }
 
@@ -4207,6 +4425,10 @@ impl CropScanApp {
             .cursor(self.page_cursor())
             .child(canvas_element)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_page_mouse_down))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(Self::on_page_right_mouse_down),
+            )
             .on_mouse_move(cx.listener(Self::on_page_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_page_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_page_mouse_up_out))
@@ -4334,13 +4556,16 @@ impl Render for CropScanApp {
             None
         };
 
-        if let Some(overlay) = overlay {
-            div()
-                .relative()
-                .size_full()
-                .child(root)
-                .child(overlay)
-                .into_any_element()
+        let context_menu = self.render_canvas_context_menu(&theme, window, cx);
+        if overlay.is_some() || context_menu.is_some() {
+            let mut container = div().relative().size_full().child(root);
+            if let Some(overlay) = overlay {
+                container = container.child(overlay);
+            }
+            if let Some(context_menu) = context_menu {
+                container = container.child(context_menu);
+            }
+            container.into_any_element()
         } else {
             root
         }
@@ -4441,6 +4666,41 @@ fn paint_crop_handles(window: &mut Window, bounds: Bounds<Pixels>, color: Hsla) 
         window.paint_quad(fill(handle_bounds, gpui::white()));
         window.paint_quad(outline(handle_bounds, color, BorderStyle::Solid));
     }
+}
+
+fn rect_area(rect: NormRect) -> f32 {
+    rect.w.max(0.0) * rect.h.max(0.0)
+}
+
+fn rect_contains_point(rect: NormRect, point: NormPoint) -> bool {
+    point.x >= rect.x
+        && point.x <= rect.x + rect.w
+        && point.y >= rect.y
+        && point.y <= rect.y + rect.h
+}
+
+/// Picks the smallest rectangle containing the point, so a selection nested
+/// inside another one is the one that receives hover, resize, and right-click
+/// input. Ties go to the most recently created selection.
+fn innermost_crop_id(
+    crops: impl IntoIterator<Item = (u64, NormRect)>,
+    point: NormPoint,
+) -> Option<u64> {
+    let mut best: Option<(u64, f32)> = None;
+    for (id, rect) in crops {
+        if !rect_contains_point(rect, point) {
+            continue;
+        }
+        let area = rect_area(rect);
+        let replace = match best {
+            None => true,
+            Some((best_id, best_area)) => area < best_area || (area == best_area && id > best_id),
+        };
+        if replace {
+            best = Some((id, area));
+        }
+    }
+    best.map(|(id, _)| id)
 }
 
 fn resized_rect(
@@ -5062,6 +5322,46 @@ mod tests {
         );
         assert!((collapsed.w - 0.01).abs() < 1e-6);
         assert!((collapsed.h - 0.01).abs() < 1e-6);
+    }
+
+    #[test]
+    fn overlapping_selections_pick_the_innermost_one() {
+        let outer = NormRect {
+            x: 0.1,
+            y: 0.1,
+            w: 0.8,
+            h: 0.8,
+        };
+        let inner = NormRect {
+            x: 0.3,
+            y: 0.3,
+            w: 0.2,
+            h: 0.2,
+        };
+        let point = NormPoint { x: 0.4, y: 0.4 };
+
+        assert_eq!(innermost_crop_id([(1, outer), (2, inner)], point), Some(2));
+        assert_eq!(
+            innermost_crop_id([(1, outer), (2, inner)], NormPoint { x: 0.05, y: 0.05 }),
+            None
+        );
+        assert_eq!(
+            innermost_crop_id([(1, outer), (2, inner)], NormPoint { x: 0.15, y: 0.15 }),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn equally_sized_overlaps_prefer_the_newest_selection() {
+        let rect = NormRect {
+            x: 0.2,
+            y: 0.2,
+            w: 0.4,
+            h: 0.4,
+        };
+        let point = NormPoint { x: 0.3, y: 0.3 };
+
+        assert_eq!(innermost_crop_id([(4, rect), (9, rect)], point), Some(9));
     }
 
     #[test]

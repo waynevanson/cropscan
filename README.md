@@ -12,11 +12,17 @@ straightening.
 - Lets you drag any number of rectangular crops on any page of any PDF.
 - Lets you move any crop by dragging inside it, and resize it by dragging its
   corner or edge handles.
-- Finishes a crop when the mouse is released over the page background, even
-  outside the printed page. Out-of-bounds drags show a grey selection; an
-  out-of-bounds resize returns the crop to its previous area.
-- Allows selections to overlap. Holding Shift snaps a selection edge to nearby
-  page or selection edges while cropping, resizing, or moving.
+- Finishes a crop or resize when the mouse is released over the page or the
+  canvas around it. Releasing outside the canvas cancels; out-of-bounds drags
+  show a grey selection. Resizing outside the printed page clamps to the page
+  edge instead of returning the crop to its previous area.
+- Allows selections to overlap. The innermost selection receives hover, resize,
+  and right-click input, and hovering highlights the selection that will be
+  targeted.
+- Opens a right-click menu on any selection with actions to delete it or open
+  its detail view.
+- Holding Shift snaps a selection edge to nearby page or selection edges while
+  cropping, resizing, or moving.
 - Collects every crop in one **buffer**.
 - Groups the project, PDF files, and buffer selections into collapsible,
   independently resizable accordions, with a draggable sidebar divider.
@@ -99,8 +105,9 @@ document id, so importing several files with the same name is safe.
    **PDF FILES** accordion.
 2. Draw a crop by dragging on the page. It is added to the currently selected
    buffer. Drag inside a crop to move it, or drag its handles to resize it.
-   Releasing over the background around the page finishes the crop. Hold Shift
-   near another edge to snap to it.
+   Releasing over the background around the page finishes the crop or resize.
+   Right-click a selection to delete it or open its detail view. Hold Shift near
+   another edge to snap to it.
 3. Use the **Buffer selections** accordion to browse selection thumbnails.
 4. Press **Open** to see the buffer image grid, then click any selection to open
    the full-page detail view and set its rotation, tilt, and zoom. Selection
