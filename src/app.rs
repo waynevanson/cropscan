@@ -65,6 +65,14 @@ struct PagePreview {
     bitmap: RgbaImage,
 }
 
+/// A page bitmap kept around while the selection viewer is open, so zone
+/// changes can produce live previews even when the PDF is on another page.
+struct SelectionPagePreview {
+    document_id: u64,
+    page: usize,
+    bitmap: RgbaImage,
+}
+
 /// A high-resolution selection preview rendered straight from the PDF, so the
 /// selection page shows the same pixels the exporter writes.
 struct DetailImage {
@@ -286,6 +294,15 @@ struct CanvasContextMenu {
     position: Point<Pixels>,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct SelectionPanDrag {
+    crop_id: u64,
+    start: Point<Pixels>,
+    base: NormRect,
+    effective: NormRect,
+    image_aspect: f32,
+}
+
 #[derive(Clone)]
 struct SaveJob {
     crop_id: u64,
@@ -384,6 +401,8 @@ pub struct CropScanApp {
     /// Pixels per PDF point used for page previews, derived from the window
     /// scale factor so HiDPI displays are not fed an upscaled bitmap.
     preview_scale: f32,
+    selection_page_preview: Option<SelectionPagePreview>,
+    selection_preview_generation: u64,
 
     buffers: Vec<BufferSection>,
     crops: Vec<Crop>,
@@ -410,6 +429,8 @@ pub struct CropScanApp {
     tilt_drag_crop: Option<u64>,
     zoom_slider_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     zoom_drag_crop: Option<u64>,
+    selection_viewer_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    selection_pan: Option<SelectionPanDrag>,
     open_selection: Option<u64>,
     open_buffer: Option<usize>,
     view_history: Vec<ViewState>,
@@ -472,6 +493,8 @@ impl CropScanApp {
             page_error: None,
             page_preview: None,
             preview_scale: preview_scale_for(window),
+            selection_page_preview: None,
+            selection_preview_generation: 0,
             buffers: vec![BufferSection::new(0)],
             crops: Vec::new(),
             thumbnails: HashMap::new(),
@@ -491,6 +514,8 @@ impl CropScanApp {
             tilt_drag_crop: None,
             zoom_slider_bounds: Rc::new(RefCell::new(None)),
             zoom_drag_crop: None,
+            selection_viewer_bounds: Rc::new(RefCell::new(None)),
+            selection_pan: None,
             open_selection: None,
             open_buffer: None,
             view_history: Vec::new(),
@@ -816,6 +841,8 @@ impl CropScanApp {
         self.page_preview = None;
         self.page_error = None;
         self.page_loading = false;
+        self.selection_page_preview = None;
+        self.selection_preview_generation += 1;
         self.pending_drag = None;
         self.active_resize = None;
         self.active_move = None;
@@ -826,6 +853,7 @@ impl CropScanApp {
         self.tilt_slider_bounds.borrow_mut().take();
         self.zoom_drag_crop = None;
         self.zoom_slider_bounds.borrow_mut().take();
+        self.selection_pan = None;
         self.open_selection = None;
         self.open_buffer = None;
         self.view_history.clear();
@@ -1398,7 +1426,9 @@ impl CropScanApp {
             .detail_cache
             .get(id)
             .map(|detail| detail.render.clone());
-        let dragging = self.tilt_drag_crop == Some(id) || self.zoom_drag_crop == Some(id);
+        let dragging = self.tilt_drag_crop == Some(id)
+            || self.zoom_drag_crop == Some(id)
+            || self.selection_pan.is_some_and(|pan| pan.crop_id == id);
         if dragging && let Some(render) = cached.clone() {
             return self.thumbnails.get(&id).cloned().or(Some(render));
         }
@@ -1422,6 +1452,86 @@ impl CropScanApp {
         } else {
             self.detail_placeholder = None;
         }
+    }
+
+    fn ensure_selection_page_preview(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some((document_id, page)) = self
+            .crops
+            .iter()
+            .find(|crop| crop.id == id)
+            .map(|crop| (crop.document_id, crop.page))
+        else {
+            return;
+        };
+
+        if self.current_document_id == Some(document_id)
+            && self.current_page == page
+            && self.page_preview.is_some()
+        {
+            self.selection_page_preview = None;
+            return;
+        }
+        if self
+            .selection_page_preview
+            .as_ref()
+            .is_some_and(|preview| preview.document_id == document_id && preview.page == page)
+        {
+            return;
+        }
+
+        let Some(bytes) = self
+            .documents
+            .iter()
+            .find(|document| document.id == document_id)
+            .map(|document| document.bytes.clone())
+        else {
+            return;
+        };
+        let scale = self.preview_scale;
+        self.selection_preview_generation += 1;
+        let generation = self.selection_preview_generation;
+        self.selection_page_preview = None;
+
+        cx.spawn(async move |this, cx| {
+            let rendered = cx
+                .background_executor()
+                .spawn(async move { pdf::render_page(&bytes, page, scale) })
+                .await;
+            let Ok(bitmap) = rendered else {
+                return;
+            };
+            let Ok(image) = bitmap.to_rgba_image() else {
+                return;
+            };
+
+            this.update(cx, |this, cx| {
+                if this.selection_preview_generation != generation {
+                    return;
+                }
+                let thumb_source = this
+                    .crops
+                    .iter()
+                    .find(|crop| crop.id == id)
+                    .and_then(|crop| thumbnail_source_from_image(&image, crop.effective_rect()));
+                this.selection_page_preview = Some(SelectionPagePreview {
+                    document_id,
+                    page,
+                    bitmap: image,
+                });
+                if let Some(crop) = this.crops.iter_mut().find(|crop| crop.id == id) {
+                    crop.thumb_source = thumb_source;
+                }
+                this.rebuild_crop_thumbnail(id);
+                if this.open_selection == Some(id)
+                    && let Some(thumbnail) = this.thumbnails.get(&id).cloned()
+                {
+                    this.detail_placeholder = Some(thumbnail);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Renders the open selection straight from the PDF at export resolution so
@@ -1800,8 +1910,13 @@ impl CropScanApp {
         self.tilt_slider_bounds.borrow_mut().take();
         self.zoom_drag_crop = None;
         self.zoom_slider_bounds.borrow_mut().take();
+        self.selection_pan = None;
         if let Some(id) = self.open_selection {
+            self.ensure_selection_page_preview(id, cx);
             self.request_detail_image(id, cx);
+        } else {
+            self.selection_page_preview = None;
+            self.selection_preview_generation += 1;
         }
         cx.notify();
     }
@@ -1820,6 +1935,8 @@ impl CropScanApp {
         self.open_buffer = Some(index);
         self.open_selection = None;
         self.detail_placeholder = None;
+        self.selection_page_preview = None;
+        self.selection_preview_generation += 1;
         self.pending_drag = None;
         self.active_resize = None;
         self.active_move = None;
@@ -1856,7 +1973,9 @@ impl CropScanApp {
         self.tilt_slider_bounds.borrow_mut().take();
         self.zoom_drag_crop = None;
         self.zoom_slider_bounds.borrow_mut().take();
+        self.selection_pan = None;
         self.status = "Adjust the transformations for this selection.".into();
+        self.ensure_selection_page_preview(id, cx);
         self.request_detail_image(id, cx);
         cx.notify();
     }
@@ -1921,11 +2040,8 @@ impl CropScanApp {
         }
 
         self.crops[index].transform.zoom = actual_zoom;
-        let same_page = self.current_document_id == Some(self.crops[index].document_id)
-            && self.current_page == self.crops[index].page;
-        let thumb_source = same_page
-            .then(|| self.make_thumbnail_source(effective))
-            .flatten();
+        let (document_id, page) = (self.crops[index].document_id, self.crops[index].page);
+        let thumb_source = self.make_thumbnail_source(document_id, page, effective);
         self.crops[index].thumb_source = thumb_source;
         self.rebuild_crop_thumbnail(id);
         cx.notify();
@@ -1941,6 +2057,12 @@ impl CropScanApp {
             .find(|crop| crop.id == id)
             .map(|crop| crop.transform.zoom)
             .unwrap_or(1.0);
+        self.finish_zone_edit(id, cx);
+        self.status = format!("Selection zone set to {:.0}%.", zoom * 100.0);
+        self.mark_dirty(cx);
+    }
+
+    fn finish_zone_edit(&mut self, id: u64, cx: &mut Context<Self>) {
         let has_source = self
             .crops
             .iter()
@@ -1959,8 +2081,111 @@ impl CropScanApp {
             self.detail_placeholder = Some(thumbnail);
         }
         self.request_detail_image(id, cx);
-        self.status = format!("Selection zone set to {:.0}%.", zoom * 100.0);
+    }
+
+    fn begin_selection_pan(&mut self, id: u64, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let Some(viewer_bounds) = *self.selection_viewer_bounds.borrow() else {
+            return;
+        };
+        let Some(render) = self.detail_render(id) else {
+            return;
+        };
+        let size = render.size(0);
+        if size.width.0 <= 0 || size.height.0 <= 0 {
+            return;
+        }
+        let image_aspect = size.width.0 as f32 / size.height.0 as f32;
+        let image_bounds = contained_bounds(viewer_bounds, image_aspect);
+        if !image_bounds.contains(&position) {
+            return;
+        }
+        let Some(crop) = self.crops.iter().find(|crop| crop.id == id) else {
+            return;
+        };
+
+        self.selection_pan = Some(SelectionPanDrag {
+            crop_id: id,
+            start: position,
+            base: crop.rect,
+            effective: crop.effective_rect(),
+            image_aspect,
+        });
+        self.status = "Drag to move the image and change the selection zone.".into();
+        cx.notify();
+    }
+
+    fn update_selection_pan(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(pan) = self.selection_pan else {
+            return;
+        };
+        let Some(viewer_bounds) = *self.selection_viewer_bounds.borrow() else {
+            return;
+        };
+        let image_bounds = contained_bounds(viewer_bounds, pan.image_aspect);
+        let image_width = image_bounds.size.width.as_f32().max(1.0);
+        let image_height = image_bounds.size.height.as_f32().max(1.0);
+        let fraction_x = (position.x - pan.start.x).as_f32() / image_width;
+        let fraction_y = (position.y - pan.start.y).as_f32() / image_height;
+        let Some(index) = self.crops.iter().position(|crop| crop.id == pan.crop_id) else {
+            return;
+        };
+        let turns = self.crops[index].transform.quarter_turns;
+        let delta = selection_pan_delta(
+            turns,
+            fraction_x,
+            fraction_y,
+            pan.effective.w,
+            pan.effective.h,
+        );
+        let moved_effective = moved_rect(pan.effective, delta);
+        let applied = NormPoint {
+            x: moved_effective.x - pan.effective.x,
+            y: moved_effective.y - pan.effective.y,
+        };
+        let moved_base = moved_rect(pan.base, applied);
+        if moved_base == self.crops[index].rect {
+            return;
+        }
+
+        self.crops[index].rect = moved_base;
+        let effective = self.crops[index].effective_rect();
+        let thumb_source = self.make_thumbnail_source(
+            self.crops[index].document_id,
+            self.crops[index].page,
+            effective,
+        );
+        self.crops[index].thumb_source = thumb_source;
+        self.rebuild_crop_thumbnail(pan.crop_id);
+        cx.notify();
+    }
+
+    fn finish_selection_pan(&mut self, cx: &mut Context<Self>) {
+        let Some(pan) = self.selection_pan.take() else {
+            return;
+        };
+        let Some(crop) = self.crops.iter().find(|crop| crop.id == pan.crop_id) else {
+            return;
+        };
+        let effective = crop.effective_rect();
+        let thumb_source = self.make_thumbnail_source(crop.document_id, crop.page, effective);
+        if let Some(crop) = self.crops.iter_mut().find(|crop| crop.id == pan.crop_id) {
+            crop.thumb_source = thumb_source;
+        }
+        self.finish_zone_edit(pan.crop_id, cx);
+        self.status = "Moved the selection zone.".into();
         self.mark_dirty(cx);
+    }
+
+    fn on_selection_pan_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_selection_pan(event.position, cx);
     }
 
     fn on_zoom_drag_move(
@@ -2413,7 +2638,8 @@ impl CropScanApp {
             return;
         }
 
-        let Some(thumb_source) = self.make_thumbnail_source(rect) else {
+        let Some(thumb_source) = self.make_thumbnail_source(document_id, self.current_page, rect)
+        else {
             self.status = "Could not extract that region from the rendered page.".into();
             cx.notify();
             return;
@@ -2517,7 +2743,10 @@ impl CropScanApp {
             return;
         }
 
-        let Some(thumb_source) = self.make_thumbnail_source(resize.current) else {
+        let (document_id, page_number) = (self.crops[index].document_id, self.crops[index].page);
+        let Some(thumb_source) =
+            self.make_thumbnail_source(document_id, page_number, resize.current)
+        else {
             self.status = "Could not extract that region from the rendered page.".into();
             cx.notify();
             return;
@@ -2569,7 +2798,10 @@ impl CropScanApp {
         };
         let page = self.crops[index].page;
 
-        let Some(thumb_source) = self.make_thumbnail_source(moving.current) else {
+        let (document_id, page_number) = (self.crops[index].document_id, self.crops[index].page);
+        let Some(thumb_source) =
+            self.make_thumbnail_source(document_id, page_number, moving.current)
+        else {
             self.status = "Could not extract that region from the rendered page.".into();
             cx.notify();
             return;
@@ -2775,9 +3007,24 @@ impl CropScanApp {
             .map(|preview| preview.bitmap.width() as f32 / preview.bitmap.height().max(1) as f32)
     }
 
-    fn make_thumbnail_source(&self, rect: NormRect) -> Option<ThumbSource> {
-        let preview = self.page_preview.as_ref()?;
-        thumbnail_source_from_image(&preview.bitmap, rect)
+    fn make_thumbnail_source(
+        &self,
+        document_id: u64,
+        page: usize,
+        rect: NormRect,
+    ) -> Option<ThumbSource> {
+        let image = if self.current_document_id == Some(document_id) && self.current_page == page {
+            self.page_preview.as_ref().map(|preview| &preview.bitmap)
+        } else {
+            None
+        }
+        .or_else(|| {
+            self.selection_page_preview
+                .as_ref()
+                .filter(|preview| preview.document_id == document_id && preview.page == page)
+                .map(|preview| &preview.bitmap)
+        })?;
+        thumbnail_source_from_image(image, rect)
     }
 
     fn start_sidebar_resize(
@@ -3811,6 +4058,13 @@ impl CropScanApp {
                     ),
             );
 
+        let viewer_bounds = self.selection_viewer_bounds.clone();
+        let viewer_cursor = if self.selection_pan.is_some() {
+            CursorStyle::ClosedHand
+        } else {
+            CursorStyle::OpenHand
+        };
+
         let transformations_card =
             div()
                 .flex_1()
@@ -3983,13 +4237,37 @@ impl CropScanApp {
                     .gap_4()
                     .child(
                         div()
+                            .relative()
                             .flex_1()
                             .min_h_0()
                             .flex()
                             .items_center()
                             .justify_center()
+                            .overflow_hidden()
                             .rounded_md()
                             .bg(theme.subtle_bg)
+                            .cursor(viewer_cursor)
+                            .on_children_prepainted(move |bounds, _, _| {
+                                if let Some(bounds) = bounds.first() {
+                                    *viewer_bounds.borrow_mut() = Some(*bounds);
+                                }
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                    this.begin_selection_pan(id, event.position, cx)
+                                }),
+                            )
+                            .on_mouse_move(cx.listener(Self::on_selection_pan_move))
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| this.finish_selection_pan(cx)),
+                            )
+                            .on_mouse_up_out(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| this.finish_selection_pan(cx)),
+                            )
+                            .child(div().absolute().inset_0())
                             .child(thumbnail),
                     )
                     .child(
@@ -4532,6 +4810,24 @@ impl Render for CropScanApp {
                     )
                     .into_any_element(),
             )
+        } else if self.selection_pan.is_some() {
+            Some(
+                div()
+                    .id("selection-pan-overlay")
+                    .absolute()
+                    .inset_0()
+                    .cursor(CursorStyle::ClosedHand)
+                    .on_mouse_move(cx.listener(Self::on_selection_pan_move))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.finish_selection_pan(cx)),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.finish_selection_pan(cx)),
+                    )
+                    .into_any_element(),
+            )
         } else if self.tilt_drag_crop.is_some() {
             Some(
                 div()
@@ -4778,6 +5074,23 @@ fn moved_rect(original: NormRect, delta: NormPoint) -> NormRect {
         y: (original.y + delta.y).clamp(0.0, max_y),
         w: original.w,
         h: original.h,
+    }
+}
+
+fn selection_pan_delta(
+    quarter_turns: u8,
+    fraction_x: f32,
+    fraction_y: f32,
+    selection_width: f32,
+    selection_height: f32,
+) -> NormPoint {
+    let x = fraction_x * selection_width;
+    let y = fraction_y * selection_height;
+    match quarter_turns % 4 {
+        1 => NormPoint { x: -y, y: x },
+        2 => NormPoint { x, y },
+        3 => NormPoint { x: y, y: -x },
+        _ => NormPoint { x: -x, y: -y },
     }
 }
 
@@ -5085,6 +5398,20 @@ fn fit_bounds(bounds: Bounds<Pixels>, aspect: f32) -> Bounds<Pixels> {
     Bounds::centered_at(bounds.center(), gpui::size(px(width), px(height)))
 }
 
+fn contained_bounds(bounds: Bounds<Pixels>, aspect: f32) -> Bounds<Pixels> {
+    let available_width = bounds.size.width.as_f32().max(1.0);
+    let available_height = bounds.size.height.as_f32().max(1.0);
+    let available_aspect = available_width / available_height;
+
+    let (width, height) = if available_aspect > aspect {
+        (available_height * aspect, available_height)
+    } else {
+        (available_width, available_width / aspect)
+    };
+
+    Bounds::centered_at(bounds.center(), gpui::size(px(width), px(height)))
+}
+
 fn norm_to_bounds(image_bounds: Bounds<Pixels>, rect: NormRect) -> Bounds<Pixels> {
     Bounds::new(
         Point::new(
@@ -5375,6 +5702,21 @@ mod tests {
         );
         assert!((collapsed.w - 0.01).abs() < 1e-6);
         assert!((collapsed.h - 0.01).abs() < 1e-6);
+    }
+
+    #[test]
+    fn dragging_the_selection_image_moves_the_zone_with_rotation() {
+        let unrotated = selection_pan_delta(0, 0.1, -0.2, 0.5, 0.25);
+        assert!((unrotated.x + 0.05).abs() < 1e-6);
+        assert!((unrotated.y - 0.05).abs() < 1e-6);
+
+        let quarter_turned = selection_pan_delta(1, 0.1, -0.2, 0.5, 0.25);
+        assert!((quarter_turned.x - 0.05).abs() < 1e-6);
+        assert!((quarter_turned.y - 0.05).abs() < 1e-6);
+
+        let half_turned = selection_pan_delta(2, 0.1, -0.2, 0.5, 0.25);
+        assert!((half_turned.x - 0.05).abs() < 1e-6);
+        assert!((half_turned.y + 0.05).abs() < 1e-6);
     }
 
     #[test]

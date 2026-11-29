@@ -34,8 +34,9 @@ straightening.
   **Transformations** sections. The zone's 80%–400% zoom slider changes the
   selection on the PDF live, keeping the rendered image's aspect ratio equal to
   the selection. Transformations provide -90/+90 rotation and a -45 to +45
-  degree tilt. The detail view re-renders the zone from the PDF at the same 300
-  DPI used for export, so what you see is what gets written out.
+  degree tilt. Drag the image itself to move the selection zone across the PDF.
+  The detail view re-renders the zone from the PDF at the same 300 DPI used for
+  export, so what you see is what gets written out.
 - Shows live thumbnails of the transformed crops in the buffer, including
   selections restored from a saved project. The thumbnail for the selection
   currently open in the detail view is outlined.
@@ -114,8 +115,9 @@ document id, so importing several files with the same name is safe.
    another edge to snap to it.
 3. Use the **Buffer selections** accordion to browse selection thumbnails.
 4. Press **Open** to see the buffer image grid, then click any selection to open
-   the full-page detail view and adjust its zone, rotation, and tilt. Selection
-   thumbnails in the sidebar open the same view.
+   the full-page detail view and adjust its zone, rotation, and tilt. Drag the
+   image to move the selection zone. Selection thumbnails in the sidebar open
+   the same view.
 5. Choose an output directory (defaults to `~/Pictures/CropScan`), then press
    **Save images**.
 
