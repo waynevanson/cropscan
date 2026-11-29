@@ -19,22 +19,78 @@ impl CropScanApp {
             .find(|document| document.id == document_id)
             .map(|document| document.name.clone())
             .unwrap_or_else(|| "Missing PDF".into());
-        // The selection page shows the same pixels the exporter writes: a fresh
-        // 300 DPI render of this selection rather than the grid thumbnail.
-        let thumbnail: AnyElement = match self.detail_render(id) {
-            Some(render) => img(ImageSource::Render(render))
-                .size_full()
-                .object_fit(ObjectFit::Contain)
-                .into_any_element(),
-            None => div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_xs()
-                .text_color(theme.muted)
-                .child("Rendering the selection at 300 DPI...")
-                .into_any_element(),
+        // While panning an unrotated, untilted selection, draw the cached page
+        // preview through a clipped viewport. This reuses one GPU texture
+        // instead of cropping, resizing, and re-rendering a thumbnail on every
+        // mouse move.
+        let fast_pan_preview = self
+            .selection_pan
+            .filter(|pan| pan.crop_id == id)
+            .and_then(|_| {
+                if !transform.quarter_turns.is_multiple_of(4)
+                    || transform.tilt_degrees.abs() >= 0.01
+                {
+                    return None;
+                }
+                let render = self.page_render_for(document_id, page)?;
+                let size = render.size(0);
+                if size.width.0 <= 0 || size.height.0 <= 0 {
+                    return None;
+                }
+                let page_aspect = size.width.0 as f32 / size.height.0 as f32;
+                Some((render, crop.effective_rect(), page_aspect))
+            });
+
+        let thumbnail: AnyElement = if let Some((render, effective, page_aspect)) = fast_pan_preview
+        {
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    if effective.w <= 0.0 || effective.h <= 0.0 {
+                        return;
+                    }
+                    let selection_aspect = effective.w / effective.h * page_aspect;
+                    let target = contained_bounds(bounds, selection_aspect);
+                    let full_width = target.size.width.as_f32() / effective.w;
+                    let full_height = target.size.height.as_f32() / effective.h;
+                    let page_bounds = Bounds::new(
+                        Point::new(
+                            target.left() - px(effective.x * full_width),
+                            target.top() - px(effective.y * full_height),
+                        ),
+                        gpui::size(px(full_width), px(full_height)),
+                    );
+                    let _ = window.paint_image(
+                        bounds,
+                        page_bounds,
+                        Corners::default(),
+                        render.clone(),
+                        0,
+                        false,
+                    );
+                },
+            )
+            .size_full()
+            .into_any_element()
+        } else {
+            // The selection page shows the same pixels the exporter writes: a
+            // fresh 300 DPI render of this selection rather than the grid
+            // thumbnail.
+            match self.detail_render(id) {
+                Some(render) => img(ImageSource::Render(render))
+                    .size_full()
+                    .object_fit(ObjectFit::Contain)
+                    .into_any_element(),
+                None => div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_xs()
+                    .text_color(theme.muted)
+                    .child("Rendering the selection at 300 DPI...")
+                    .into_any_element(),
+            }
         };
 
         let zoom_fraction = ((transform.zoom - MIN_ZOOM) / (MAX_ZOOM - MIN_ZOOM)).clamp(0.0, 1.0);

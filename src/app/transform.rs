@@ -171,14 +171,16 @@ impl CropScanApp {
         }
 
         self.crops[index].rect = moved_base;
-        let effective = self.crops[index].effective_rect();
-        let thumb_source = self.make_thumbnail_source(
-            self.crops[index].document_id,
-            self.crops[index].page,
-            effective,
-        );
-        self.crops[index].thumb_source = thumb_source;
-        self.rebuild_crop_thumbnail(pan.crop_id);
+        let (document_id, page) = (self.crops[index].document_id, self.crops[index].page);
+        let fast_preview = self.crops[index].transform.tilt_degrees.abs() < 0.01
+            && self.crops[index].transform.quarter_turns.is_multiple_of(4)
+            && self.page_render_for(document_id, page).is_some();
+        if !fast_preview {
+            let effective = self.crops[index].effective_rect();
+            let thumb_source = self.make_thumbnail_source(document_id, page, effective);
+            self.crops[index].thumb_source = thumb_source;
+            self.rebuild_crop_thumbnail(pan.crop_id);
+        }
         cx.notify();
     }
 

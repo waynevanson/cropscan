@@ -78,6 +78,10 @@ pub(super) fn thumbnail_source_from_image(
         return None;
     }
 
+    let longest = selection.width.max(selection.height);
+    let scale = (THUMBNAIL_SIDE as f32 / longest as f32).min(1.0);
+    let width = ((selection.width as f32 * scale).round() as u32).max(1);
+    let height = ((selection.height as f32 * scale).round() as u32).max(1);
     let region = image::imageops::crop_imm(
         image,
         selection.x,
@@ -86,7 +90,16 @@ pub(super) fn thumbnail_source_from_image(
         selection.height,
     )
     .to_image();
-    let resized = downscale_to_fit(region, THUMBNAIL_SIDE);
+    let resized = if width == selection.width && height == selection.height {
+        region
+    } else {
+        image::imageops::resize(
+            &region,
+            width,
+            height,
+            image::imageops::FilterType::Triangle,
+        )
+    };
     if resized.width() == 0 || resized.height() == 0 {
         return None;
     }

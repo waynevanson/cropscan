@@ -339,24 +339,5 @@ fn apply_zoom(image: RgbaImage, zoom: f32, output_width: u32, output_height: u32
     )
 }
 
-/// Scales an image down so its longest side is at most `max_side`.
-pub fn downscale_to_fit(image: RgbaImage, max_side: u32) -> RgbaImage {
-    let (width, height) = image.dimensions();
-    let longest = width.max(height);
-    if longest <= max_side || longest == 0 {
-        return image;
-    }
-
-    let scale = max_side as f32 / longest as f32;
-    let new_width = ((width as f32 * scale).round() as u32).max(1);
-    let new_height = ((height as f32 * scale).round() as u32).max(1);
-    image::imageops::resize(
-        &image,
-        new_width,
-        new_height,
-        image::imageops::FilterType::Triangle,
-    )
-}
-
 #[cfg(test)]
 mod tests;

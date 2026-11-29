@@ -20,7 +20,7 @@ use smallvec::smallvec;
 
 use crate::model::{
     BufferSection, Crop, MAX_ZOOM, MIN_ZOOM, NormPoint, NormRect, ThumbSource, Transform,
-    apply_transform_with_focus, downscale_to_fit, zoomed_rect,
+    apply_transform_with_focus, zoomed_rect,
 };
 use crate::pdf::{self, PageBitmap};
 use crate::project::{self, ProjectDocumentSnapshot, ProjectSelection, ProjectSnapshot};
@@ -73,6 +73,7 @@ struct PagePreview {
 struct SelectionPagePreview {
     document_id: u64,
     page: usize,
+    render: Arc<RenderImage>,
     bitmap: RgbaImage,
 }
 

@@ -100,9 +100,11 @@ impl CropScanApp {
                     .iter()
                     .find(|crop| crop.id == id)
                     .and_then(|crop| thumbnail_source_from_image(&image, crop.effective_rect()));
+                let render = render_image(image.clone());
                 this.selection_page_preview = Some(SelectionPagePreview {
                     document_id,
                     page,
+                    render,
                     bitmap: image,
                 });
                 if let Some(crop) = this.crops.iter_mut().find(|crop| crop.id == id) {

@@ -190,6 +190,23 @@ impl CropScanApp {
             .map(|preview| preview.bitmap.width() as f32 / preview.bitmap.height().max(1) as f32)
     }
 
+    pub(super) fn page_render_for(
+        &self,
+        document_id: u64,
+        page: usize,
+    ) -> Option<Arc<RenderImage>> {
+        if self.current_document_id == Some(document_id) && self.current_page == page {
+            return self
+                .page_preview
+                .as_ref()
+                .map(|preview| preview.render.clone());
+        }
+        self.selection_page_preview
+            .as_ref()
+            .filter(|preview| preview.document_id == document_id && preview.page == page)
+            .map(|preview| preview.render.clone())
+    }
+
     pub(super) fn make_thumbnail_source(
         &self,
         document_id: u64,
