@@ -306,3 +306,82 @@ fn rotation_is_available_just_outside_a_corner() {
         outside_corner_rotation_distance(Point::new(px(110.0), px(-10.0)), bounds, 90.0).is_none()
     );
 }
+
+#[test]
+fn dragging_a_handle_past_the_viewer_reaches_the_page_edge() {
+    let viewer = Bounds::new(
+        Point::new(px(100.0), px(100.0)),
+        gpui::size(px(800.0), px(600.0)),
+    );
+    let rect = NormRect {
+        x: 0.2,
+        y: 0.2,
+        w: 0.3,
+        h: 0.4,
+    };
+
+    let pinned = pinned_to_page_edge(
+        rect,
+        CropHandle::TopLeft,
+        0,
+        viewer,
+        Point::new(px(50.0), px(50.0)),
+    );
+    assert!(pinned.x.abs() < 1e-6);
+    assert!(pinned.y.abs() < 1e-6);
+    assert!((pinned.w - 0.5).abs() < 1e-6);
+    assert!((pinned.h - 0.6).abs() < 1e-6);
+
+    let pinned = pinned_to_page_edge(
+        rect,
+        CropHandle::BottomRight,
+        0,
+        viewer,
+        Point::new(px(1000.0), px(800.0)),
+    );
+    assert!((pinned.x + pinned.w - 1.0).abs() < 1e-6);
+    assert!((pinned.y + pinned.h - 1.0).abs() < 1e-6);
+    assert!((pinned.x - 0.2).abs() < 1e-6);
+    assert!((pinned.y - 0.2).abs() < 1e-6);
+
+    // A quarter turn maps the viewer's top handle to the page's left edge.
+    let pinned = pinned_to_page_edge(
+        rect,
+        CropHandle::Top,
+        1,
+        viewer,
+        Point::new(px(500.0), px(50.0)),
+    );
+    assert!(pinned.x.abs() < 1e-6);
+    assert!((pinned.w - 0.5).abs() < 1e-6);
+    assert!((pinned.y - 0.2).abs() < 1e-6);
+    assert!((pinned.h - 0.4).abs() < 1e-6);
+}
+
+#[test]
+fn pinning_a_quarter_turned_corner_only_moves_the_dragged_axis() {
+    let viewer = Bounds::new(
+        Point::new(px(100.0), px(100.0)),
+        gpui::size(px(800.0), px(600.0)),
+    );
+    let rect = NormRect {
+        x: 0.2,
+        y: 0.2,
+        w: 0.3,
+        h: 0.4,
+    };
+
+    // With one quarter turn the viewer's top edge is the page's left edge.
+    // Dragging straight up must not also push the page's right edge.
+    let pinned = pinned_to_page_edge(
+        rect,
+        CropHandle::TopRight,
+        1,
+        viewer,
+        Point::new(px(500.0), px(50.0)),
+    );
+    assert!(pinned.x.abs() < 1e-6);
+    assert!((pinned.x + pinned.w - 0.5).abs() < 1e-6);
+    assert!((pinned.y - 0.2).abs() < 1e-6);
+    assert!((pinned.h - 0.4).abs() < 1e-6);
+}

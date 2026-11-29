@@ -754,6 +754,54 @@ pub(super) fn selection_resize_delta(
     }
 }
 
+/// When a resize drag leaves the viewer, the image is already zoomed in far
+/// enough that the page edge may be off-screen. Treat the drag as reaching the
+/// page edge in that direction so the selection can still be taken all the way
+/// to the edge of the image.
+pub(super) fn pinned_to_page_edge(
+    rect: NormRect,
+    view_handle: CropHandle,
+    quarter_turns: u8,
+    viewer: Bounds<Pixels>,
+    position: Point<Pixels>,
+) -> NormRect {
+    let mut x0 = rect.x;
+    let mut y0 = rect.y;
+    let mut x1 = rect.x + rect.w;
+    let mut y1 = rect.y + rect.h;
+
+    let pin_view_side =
+        |side: CropHandle, x0: &mut f32, y0: &mut f32, x1: &mut f32, y1: &mut f32| {
+            match view_handle_in_page(side, quarter_turns) {
+                CropHandle::Left => *x0 = 0.0,
+                CropHandle::Right => *x1 = 1.0,
+                CropHandle::Top => *y0 = 0.0,
+                CropHandle::Bottom => *y1 = 1.0,
+                _ => {}
+            }
+        };
+
+    if view_handle.moves_left() && position.x < viewer.left() {
+        pin_view_side(CropHandle::Left, &mut x0, &mut y0, &mut x1, &mut y1);
+    }
+    if view_handle.moves_right() && position.x > viewer.right() {
+        pin_view_side(CropHandle::Right, &mut x0, &mut y0, &mut x1, &mut y1);
+    }
+    if view_handle.moves_top() && position.y < viewer.top() {
+        pin_view_side(CropHandle::Top, &mut x0, &mut y0, &mut x1, &mut y1);
+    }
+    if view_handle.moves_bottom() && position.y > viewer.bottom() {
+        pin_view_side(CropHandle::Bottom, &mut x0, &mut y0, &mut x1, &mut y1);
+    }
+
+    NormRect {
+        x: x0,
+        y: y0,
+        w: (x1 - x0).max(0.0),
+        h: (y1 - y0).max(0.0),
+    }
+}
+
 /// Maps a corner of the rotated selection viewer back to the corresponding
 /// corner of the page-space selection rectangle.
 pub(super) fn view_handle_in_page(handle: CropHandle, quarter_turns: u8) -> CropHandle {

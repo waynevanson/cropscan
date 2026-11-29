@@ -110,7 +110,8 @@ impl CropScanApp {
             quarter_turns,
             rotation,
         });
-        self.status = "Drag an edge or corner to resize the selection within the PDF page.".into();
+        self.status =
+            "Drag an edge or corner to resize; drag past the viewer to reach a page edge.".into();
         cx.notify();
     }
 
@@ -156,6 +157,17 @@ impl CropScanApp {
             resize.rotation,
             page_aspect,
         );
+        let rect = if resize.rotation.abs() < 0.01 {
+            pinned_to_page_edge(
+                rect,
+                resize.handle,
+                resize.quarter_turns,
+                viewer_bounds,
+                position,
+            )
+        } else {
+            rect
+        };
         if self.crops[index].rect == rect && (self.crops[index].transform.zoom - 1.0).abs() < 0.0001
         {
             return;

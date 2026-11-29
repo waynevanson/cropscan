@@ -40,9 +40,11 @@ straightening.
   the selection. Transformations provide -90/+90 output rotation and a -180 to
   +180 degree selection angle. Drag the image itself to move the selection zone
   across the PDF. The surrounding page stays visible behind the selection, with
-  the view centred on the selection's centre. The detail view re-renders the zone
-  from the PDF at the same 300 DPI used for export, so what you see is what gets
-  written out.
+  the view centred on the selection's centre. Dragging a resize handle past the
+  viewer pins that edge to the page boundary, so a selection can still reach the
+  page edge when the surrounding context is larger than the viewer. The detail
+  view re-renders the zone from the PDF at the same 300 DPI used for export, so
+  what you see is what gets written out.
 - Shows live thumbnails of the transformed crops in the buffer, including
   selections restored from a saved project. The thumbnail for the selection
   currently open in the detail view is outlined.
