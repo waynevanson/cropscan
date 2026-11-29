@@ -11,6 +11,23 @@ pub(super) fn buffer_color(index: usize) -> Hsla {
     rgb(BUFFER_COLORS[index % BUFFER_COLORS.len()]).into()
 }
 
+impl CropScanApp {
+    /// Selections in the order their PDF appears in the PDF FILES list, then in
+    /// page order within that PDF. Ties keep their creation order.
+    pub(super) fn ordered_crops(&self) -> Vec<&Crop> {
+        let mut crops = self.crops.iter().collect::<Vec<_>>();
+        crops.sort_by_key(|crop| {
+            let document = self
+                .documents
+                .iter()
+                .position(|document| document.id == crop.document_id)
+                .unwrap_or(usize::MAX);
+            (document, crop.page)
+        });
+        crops
+    }
+}
+
 /// Pixels per PDF point for page previews. The base scale keeps a page readable
 /// at 1x, and multiplying by the window scale factor stops HiDPI displays from
 /// stretching the preview bitmap across twice as many device pixels.

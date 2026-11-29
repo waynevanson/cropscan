@@ -25,10 +25,11 @@ straightening.
   its detail view.
 - Holding Shift snaps a selection edge to nearby page or selection edges while
   cropping, resizing, or moving.
-- Collects every crop in one **buffer**.
+- Collects every crop in one **buffer**, ordered by PDF and page.
 - Groups the project, PDF files, and buffer selections into collapsible,
   independently resizable accordions, with a draggable sidebar divider.
-- Opens the buffer page, which shows all selections as an image-only grid.
+- Opens the buffer page, which shows all selections as an image-only grid. A
+  filter button cycles between all PDFs, the current PDF, and the current page.
 - Navigates between the PDF and selection views with back history.
 - Opens any selection in a full-page detail view with separate **Zone** and
   **Transformations** sections. The zone's 80%–400% zoom slider changes the

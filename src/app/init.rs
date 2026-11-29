@@ -67,6 +67,7 @@ impl CropScanApp {
             selection_handle_hover: None,
             open_selection: None,
             open_buffer: None,
+            buffer_scope: BufferScope::All,
             view_history: Vec::new(),
             project_output_expanded: true,
             pdf_files_expanded: true,

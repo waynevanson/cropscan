@@ -165,6 +165,32 @@ struct ViewState {
     selection: Option<u64>,
 }
 
+/// Which selections the buffer page shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BufferScope {
+    All,
+    Document,
+    Page,
+}
+
+impl BufferScope {
+    fn next(self) -> Self {
+        match self {
+            Self::All => Self::Document,
+            Self::Document => Self::Page,
+            Self::Page => Self::All,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All PDFs",
+            Self::Document => "This PDF",
+            Self::Page => "This page",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AccordionKind {
     ProjectOutput,
@@ -305,6 +331,7 @@ pub struct CropScanApp {
     selection_handle_hover: Option<CropHandle>,
     open_selection: Option<u64>,
     open_buffer: Option<usize>,
+    buffer_scope: BufferScope,
     view_history: Vec<ViewState>,
     project_output_expanded: bool,
     pdf_files_expanded: bool,

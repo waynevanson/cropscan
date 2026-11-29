@@ -43,8 +43,8 @@ impl CropScanApp {
         }
 
         let selection_tiles = self
-            .crops
-            .iter()
+            .ordered_crops()
+            .into_iter()
             .map(|crop| {
                 let id = crop.id;
                 let viewing = self.open_selection == Some(id);
