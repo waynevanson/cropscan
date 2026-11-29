@@ -60,6 +60,69 @@ pub(super) fn norm_to_bounds(image_bounds: Bounds<Pixels>, rect: NormRect) -> Bo
     )
 }
 
+/// Draws the tilted rectangle produced by the selection's tilt transform. The
+/// rectangle is scaled to fit inside the selection's axis-aligned page bounds,
+/// matching `apply_tilt`.
+pub(super) fn paint_tilt_rect(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    degrees: f32,
+    color: Hsla,
+) {
+    if degrees.abs() < 0.01 {
+        return;
+    }
+    let width = bounds.size.width.as_f32();
+    let height = bounds.size.height.as_f32();
+    if width <= 0.0 || height <= 0.0 {
+        return;
+    }
+
+    let theta = degrees.to_radians();
+    let cos = theta.cos().abs();
+    let sin = theta.sin().abs();
+    let max_scale_x = width / (width * cos + height * sin);
+    let max_scale_y = height / (width * sin + height * cos);
+    let scale = max_scale_x.min(max_scale_y).min(1.0) * 0.999;
+    let half_width = width * scale / 2.0;
+    let half_height = height * scale / 2.0;
+    let center = bounds.center();
+    let cos = theta.cos();
+    let sin = theta.sin();
+    let rotate = |x: f32, y: f32| {
+        Point::new(
+            px(center.x.as_f32() + x * cos - y * sin),
+            px(center.y.as_f32() + x * sin + y * cos),
+        )
+    };
+    let corners = [
+        rotate(-half_width, -half_height),
+        rotate(half_width, -half_height),
+        rotate(half_width, half_height),
+        rotate(-half_width, half_height),
+    ];
+
+    let mut fill = PathBuilder::fill();
+    fill.move_to(corners[0]);
+    for corner in &corners[1..] {
+        fill.line_to(*corner);
+    }
+    fill.close();
+    if let Ok(path) = fill.build() {
+        window.paint_path(path, color.opacity(0.08));
+    }
+
+    let mut stroke = PathBuilder::stroke(px(1.0));
+    stroke.move_to(corners[0]);
+    for corner in &corners[1..] {
+        stroke.line_to(*corner);
+    }
+    stroke.close();
+    if let Ok(path) = stroke.build() {
+        window.paint_path(path, color.opacity(0.85));
+    }
+}
+
 pub(super) fn render_image(mut image: RgbaImage) -> Arc<RenderImage> {
     // GPUI expects BGRA in RenderImage; hayro and `image` give us RGBA.
     for pixel in image.as_mut().as_chunks_mut::<4>().0 {

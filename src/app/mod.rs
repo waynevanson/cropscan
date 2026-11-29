@@ -11,9 +11,9 @@ use anyhow::{Context as _, Result, bail};
 use gpui::{
     AnyElement, BorderStyle, Bounds, ClickEvent, Context, Corners, CursorStyle, Decorations, Div,
     FontWeight, Hsla, ImageSource, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ObjectFit, PathPromptOptions, Pixels, Point, Render, RenderImage, ResizeEdge, SharedString,
-    Stateful, Subscription, Task, Window, WindowAppearance, WindowBounds, canvas, div, fill, img,
-    outline, prelude::*, px, rgb,
+    ObjectFit, PathBuilder, PathPromptOptions, Pixels, Point, Render, RenderImage, ResizeEdge,
+    SharedString, Stateful, Subscription, Task, Window, WindowAppearance, WindowBounds, canvas,
+    div, fill, img, outline, prelude::*, px, rgb,
 };
 use image::RgbaImage;
 use smallvec::smallvec;

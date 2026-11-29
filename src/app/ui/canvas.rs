@@ -152,6 +152,7 @@ impl CropScanApp {
                 if let Some(moving) = active_move.filter(|moving| moving.crop_id == crop.id) {
                     (
                         moving.current,
+                        crop.transform.tilt_degrees,
                         crop.buffer,
                         moving.out_of_bounds,
                         false,
@@ -162,6 +163,7 @@ impl CropScanApp {
                 {
                     (
                         resize.current,
+                        crop.transform.tilt_degrees,
                         crop.buffer,
                         resize.out_of_bounds,
                         resize_too_small,
@@ -170,6 +172,7 @@ impl CropScanApp {
                 } else {
                     (
                         crop.effective_rect(),
+                        crop.transform.tilt_degrees,
                         crop.buffer,
                         false,
                         false,
@@ -202,7 +205,9 @@ impl CropScanApp {
                     false,
                 );
 
-                for (rect, buffer_index, out_of_bounds, invalid, highlighted) in &crops {
+                for (rect, tilt_degrees, buffer_index, out_of_bounds, invalid, highlighted) in
+                    &crops
+                {
                     let crop_bounds = norm_to_bounds(image_bounds, *rect);
                     let color = if *out_of_bounds {
                         color(0x9ca3af)
@@ -229,6 +234,7 @@ impl CropScanApp {
                             BorderStyle::Solid,
                         ));
                     }
+                    paint_tilt_rect(window, crop_bounds, *tilt_degrees, color);
                     paint_crop_handles(window, crop_bounds, color);
                 }
 
