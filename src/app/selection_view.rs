@@ -20,14 +20,15 @@ impl CropScanApp {
         if size.width.0 <= 0 || size.height.0 <= 0 {
             return;
         }
-        let image_aspect = size.width.0 as f32 / size.height.0 as f32;
-        let image_bounds = contained_bounds(viewer_bounds, image_aspect);
+        let detail_aspect = size.width.0 as f32 / size.height.0 as f32;
+        let image_bounds = contained_bounds(viewer_bounds, detail_aspect);
         if !image_bounds.contains(&position) {
             return;
         }
         let Some(crop) = self.crops.iter().find(|crop| crop.id == id) else {
             return;
         };
+        let image_aspect = detail_aspect;
 
         self.selection_pan = Some(SelectionPanDrag {
             crop_id: id,
@@ -93,7 +94,8 @@ impl CropScanApp {
         let Some(crop) = self.crops.iter().find(|crop| crop.id == id) else {
             return;
         };
-        let image_aspect = size.width.0 as f32 / size.height.0 as f32;
+        let detail_aspect = size.width.0 as f32 / size.height.0 as f32;
+        let image_aspect = detail_aspect;
         let quarter_turns = crop.transform.quarter_turns;
         self.selection_pan = None;
         self.selection_handle_hover = Some(handle);

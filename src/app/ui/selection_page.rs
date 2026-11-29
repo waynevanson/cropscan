@@ -19,10 +19,15 @@ impl CropScanApp {
             .find(|document| document.id == document_id)
             .map(|document| document.name.clone())
             .unwrap_or_else(|| "Missing PDF".into());
-        // While panning an unrotated, untilted selection, draw the cached page
-        // preview through a clipped viewport. This reuses one GPU texture
-        // instead of cropping, resizing, and re-rendering a thumbnail on every
-        // mouse move.
+        let viewer_aspect = self.detail_render(id).and_then(|render| {
+            let size = render.size(0);
+            (size.width.0 > 0 && size.height.0 > 0)
+                .then(|| size.width.0 as f32 / size.height.0 as f32)
+        });
+        // While moving or resizing, draw the cached page preview through a
+        // clipped viewport so the surrounding page remains visible. This reuses
+        // one GPU texture instead of re-rendering a thumbnail on every mouse
+        // move.
         let active_zone_drag = self
             .selection_pan
             .map(|pan| pan.crop_id)
@@ -30,71 +35,84 @@ impl CropScanApp {
         let fast_pan_preview = active_zone_drag
             .filter(|crop_id| *crop_id == id)
             .and_then(|_| {
-                if !transform.quarter_turns.is_multiple_of(4)
-                    || transform.tilt_degrees.abs() >= 0.01
-                {
-                    return None;
-                }
+                let aspect = viewer_aspect?;
                 let render = self.page_render_for(document_id, page)?;
                 let size = render.size(0);
                 if size.width.0 <= 0 || size.height.0 <= 0 {
                     return None;
                 }
-                let page_aspect = size.width.0 as f32 / size.height.0 as f32;
-                Some((render, crop.effective_rect(), page_aspect))
+                Some((render, crop.effective_rect(), aspect))
             });
 
-        let thumbnail: AnyElement = if let Some((render, effective, page_aspect)) = fast_pan_preview
-        {
-            canvas(
-                |_, _, _| {},
-                move |bounds, _, window, _| {
-                    if effective.w <= 0.0 || effective.h <= 0.0 {
-                        return;
-                    }
-                    let selection_aspect = effective.w / effective.h * page_aspect;
-                    let target = contained_bounds(bounds, selection_aspect);
-                    let full_width = target.size.width.as_f32() / effective.w;
-                    let full_height = target.size.height.as_f32() / effective.h;
-                    let page_bounds = Bounds::new(
-                        Point::new(
-                            target.left() - px(effective.x * full_width),
-                            target.top() - px(effective.y * full_height),
-                        ),
-                        gpui::size(px(full_width), px(full_height)),
-                    );
-                    let _ = window.paint_image(
-                        bounds,
-                        page_bounds,
-                        Corners::default(),
-                        render.clone(),
-                        0,
-                        false,
-                    );
-                },
-            )
-            .size_full()
-            .into_any_element()
-        } else {
-            // The selection page shows the same pixels the exporter writes: a
-            // fresh 300 DPI render of this selection rather than the grid
-            // thumbnail.
-            match self.detail_render(id) {
-                Some(render) => img(ImageSource::Render(render))
-                    .size_full()
-                    .object_fit(ObjectFit::Contain)
-                    .into_any_element(),
-                None => div()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_xs()
-                    .text_color(theme.muted)
-                    .child("Rendering the selection at 300 DPI...")
-                    .into_any_element(),
-            }
+        // The selection page shows the same pixels the exporter writes: a fresh
+        // 300 DPI render of this selection rather than the grid thumbnail.
+        let detail_image: AnyElement = match self.detail_render(id) {
+            Some(render) => img(ImageSource::Render(render))
+                .size_full()
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
+            None => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_xs()
+                .text_color(theme.muted)
+                .child("Rendering the selection at 300 DPI...")
+                .into_any_element(),
         };
+        let transformed =
+            !transform.quarter_turns.is_multiple_of(4) || transform.tilt_degrees.abs() >= 0.01;
+        let thumbnail: AnyElement =
+            if let Some((render, effective, selection_aspect)) = fast_pan_preview {
+                let context = canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| {
+                        if effective.w <= 0.0 || effective.h <= 0.0 {
+                            return;
+                        }
+                        let target = contained_bounds(bounds, selection_aspect);
+                        let full_width = target.size.width.as_f32() / effective.w;
+                        let full_height = target.size.height.as_f32() / effective.h;
+                        let page_bounds = Bounds::new(
+                            Point::new(
+                                target.left() - px(effective.x * full_width),
+                                target.top() - px(effective.y * full_height),
+                            ),
+                            gpui::size(px(full_width), px(full_height)),
+                        );
+                        let _ = window.paint_image(
+                            bounds,
+                            page_bounds,
+                            Corners::default(),
+                            render.clone(),
+                            0,
+                            false,
+                        );
+                    },
+                )
+                .size_full()
+                .absolute()
+                .inset_0()
+                .into_any_element();
+
+                if transformed {
+                    div()
+                        .relative()
+                        .size_full()
+                        .child(context)
+                        .child(detail_image)
+                        .into_any_element()
+                } else {
+                    div()
+                        .relative()
+                        .size_full()
+                        .child(context)
+                        .into_any_element()
+                }
+            } else {
+                detail_image
+            };
 
         let zoom_fraction = ((transform.zoom - MIN_ZOOM) / (MAX_ZOOM - MIN_ZOOM)).clamp(0.0, 1.0);
         let tilt_fraction = ((transform.tilt_degrees + 45.0) / 90.0).clamp(0.0, 1.0);
@@ -158,11 +176,6 @@ impl CropScanApp {
             );
 
         let viewer_bounds = self.selection_viewer_bounds.clone();
-        let viewer_aspect = self.detail_render(id).and_then(|render| {
-            let size = render.size(0);
-            (size.width.0 > 0 && size.height.0 > 0)
-                .then(|| size.width.0 as f32 / size.height.0 as f32)
-        });
         let hovered_handle = self
             .selection_handle_hover
             .filter(|_| self.open_selection == Some(id));
