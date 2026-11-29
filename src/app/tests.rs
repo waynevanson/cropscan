@@ -278,3 +278,31 @@ fn rotated_resize_keeps_the_opposite_local_edge_fixed() {
     assert!((resized.x - 0.15).abs() < 1e-6);
     assert!((resized.y - 0.25).abs() < 1e-6);
 }
+
+#[test]
+fn rotation_is_available_just_outside_a_corner() {
+    let bounds = Bounds::new(
+        Point::new(px(0.0), px(0.0)),
+        gpui::size(px(100.0), px(50.0)),
+    );
+    let top_right = Point::new(px(100.0), px(0.0));
+
+    assert!(outside_corner_rotation_distance(top_right, bounds, 0.0).is_none());
+    assert!(
+        outside_corner_rotation_distance(Point::new(px(90.0), px(10.0)), bounds, 0.0).is_none()
+    );
+    assert!(
+        outside_corner_rotation_distance(Point::new(px(110.0), px(-10.0)), bounds, 0.0).is_some()
+    );
+    assert!(
+        outside_corner_rotation_distance(Point::new(px(100.0), px(-30.0)), bounds, 0.0).is_none()
+    );
+
+    // The corner moves with the selection, so the affordance does too.
+    assert!(
+        outside_corner_rotation_distance(Point::new(px(85.0), px(85.0)), bounds, 90.0).is_some()
+    );
+    assert!(
+        outside_corner_rotation_distance(Point::new(px(110.0), px(-10.0)), bounds, 90.0).is_none()
+    );
+}

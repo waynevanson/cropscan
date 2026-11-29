@@ -13,7 +13,8 @@ straightening.
   the **PDF FILES** accordion. Each PDF remembers the page it was last on.
 - Lets you drag any number of rectangular crops on any page of any PDF.
 - Lets you move any crop by dragging inside it, resize it by dragging its
-  corner or edge handles, and rotate it freely with its round rotation handle.
+  corner or edge handles, and rotate it freely with its round rotation handle or
+  by dragging just outside any of its corners.
   The rotated outline is the selection itself, not a separate box inside an
   axis-aligned crop.
 - Finishes a crop, resize, or rotation when the mouse is released over the page
@@ -121,10 +122,11 @@ document id, so importing several files with the same name is safe.
    and `>` page controls, and the `x` remove button.
 2. Draw a crop by dragging on the page. It is added to the currently selected
    buffer. Drag inside a crop to move it, drag its square handles to resize it,
-   or drag its round rotation handle to rotate it. Releasing over the background
-   around the page finishes the crop, resize, or rotation. Right-click a
-   selection to delete it or open its detail view. Hold Shift near another edge
-   to snap to it, or while rotating to snap to 15-degree steps.
+   or drag its round rotation handle or just outside a corner to rotate it.
+   Releasing over the background around the page finishes the crop, resize, or
+   rotation. Right-click a selection to delete it or open its detail view. Hold
+   Shift near another edge to snap to it, or while rotating to snap to 15-degree
+   steps.
 3. Use the **Buffer selections** accordion to browse selection thumbnails.
 4. Press **Open** to see the buffer image grid, then click any selection to open
    the full-page detail view and adjust its zone, output rotation, and angle.

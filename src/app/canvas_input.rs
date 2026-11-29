@@ -42,7 +42,8 @@ impl CropScanApp {
             self.hover_handle = None;
             self.hover_rotate = Some(crop_id);
             self.hover_crop = None;
-            self.status = "Drag the round handle to rotate the selection.".into();
+            self.status =
+                "Drag the handle or just outside a corner to rotate the selection.".into();
             cx.notify();
             return;
         }

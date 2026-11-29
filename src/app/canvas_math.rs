@@ -101,10 +101,20 @@ impl CropScanApp {
             let center = rotation_handle_center(crop_bounds, crop.transform.tilt_degrees);
             let dx = position.x.as_f32() - center.x.as_f32();
             let dy = position.y.as_f32() - center.y.as_f32();
-            if dx.abs() > HIT_RADIUS || dy.abs() > HIT_RADIUS {
+            let handle_distance =
+                (dx.abs() <= HIT_RADIUS && dy.abs() <= HIT_RADIUS).then_some(dx * dx + dy * dy);
+            let corner_distance = outside_corner_rotation_distance(
+                position,
+                crop_bounds,
+                crop.transform.tilt_degrees,
+            );
+            let distance = match (handle_distance, corner_distance) {
+                (Some(handle), Some(corner)) => Some(handle.min(corner)),
+                (handle, corner) => handle.or(corner),
+            };
+            let Some(distance) = distance else {
                 continue;
-            }
-            let distance = dx * dx + dy * dy;
+            };
             if best.is_none_or(|(_, best_distance)| distance < best_distance) {
                 best = Some((crop.id, distance));
             }
@@ -183,7 +193,9 @@ impl CropScanApp {
 
     pub(super) fn page_cursor(&self) -> CursorStyle {
         if self.active_rotate.is_some() || self.hover_rotate.is_some() {
-            CursorStyle::PointingHand
+            // GPUI has no dedicated rotate cursor. Its curved-arrow drag-link
+            // cursor reads as a rotation affordance on the supported platforms.
+            CursorStyle::DragLink
         } else if self.active_move.is_some() {
             CursorStyle::ClosedHand
         } else if let Some(resize) = self.active_resize {
@@ -301,6 +313,7 @@ impl CropScanApp {
 }
 
 const ROTATION_HANDLE_OFFSET: f32 = 26.0;
+const ROTATION_CORNER_RADIUS: f32 = 20.0;
 
 pub(super) fn rotated_bounds_corners(bounds: Bounds<Pixels>, degrees: f32) -> [Point<Pixels>; 4] {
     let center = bounds.center();
@@ -390,6 +403,35 @@ pub(super) fn rotation_handle_center(bounds: Bounds<Pixels>, degrees: f32) -> Po
         -bounds.size.height.as_f32() / 2.0 - ROTATION_HANDLE_OFFSET,
         degrees,
     )
+}
+
+/// Returns the squared distance from a point just outside one of the selection's
+/// corners, so the corner itself can be used as a rotation affordance.
+pub(super) fn outside_corner_rotation_distance(
+    point: Point<Pixels>,
+    bounds: Bounds<Pixels>,
+    degrees: f32,
+) -> Option<f32> {
+    if point_in_rotated_bounds(point, bounds, degrees) {
+        return None;
+    }
+
+    let radius_squared = ROTATION_CORNER_RADIUS * ROTATION_CORNER_RADIUS;
+    [
+        CropHandle::TopLeft,
+        CropHandle::TopRight,
+        CropHandle::BottomRight,
+        CropHandle::BottomLeft,
+    ]
+    .into_iter()
+    .filter_map(|handle| {
+        let corner = rotated_handle_center(bounds, degrees, handle);
+        let dx = point.x.as_f32() - corner.x.as_f32();
+        let dy = point.y.as_f32() - corner.y.as_f32();
+        let distance = dx * dx + dy * dy;
+        (distance <= radius_squared).then_some(distance)
+    })
+    .min_by(f32::total_cmp)
 }
 
 fn rotated_point(center: Point<Pixels>, x: f32, y: f32, degrees: f32) -> Point<Pixels> {
