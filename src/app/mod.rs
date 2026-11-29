@@ -289,7 +289,6 @@ pub struct CropScanApp {
     /// Last viewed page for each imported PDF. The current document's page is
     /// mirrored in `current_page` while it is active.
     document_pages: HashMap<u64, usize>,
-    hovered_document: Option<u64>,
     page_generation: u64,
     page_loading: bool,
     page_error: Option<String>,

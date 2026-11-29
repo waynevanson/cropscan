@@ -54,7 +54,7 @@ impl CropScanApp {
             let name = document.name.clone();
             let can_previous = current_page > 0;
             let can_next = current_page + 1 < page_count;
-            let show_nav = selected || self.hovered_document == Some(document_id);
+            let show_nav = selected;
 
             let previous =
                 icon_button("<", can_previous, theme).id(("previous-document-page", document_id));
@@ -104,19 +104,6 @@ impl CropScanApp {
                     } else {
                         theme.subtle_bg
                     })
-                    .on_hover(cx.listener(move |this, hovered, _, cx| {
-                        let next = if *hovered {
-                            Some(document_id)
-                        } else if this.hovered_document == Some(document_id) {
-                            None
-                        } else {
-                            this.hovered_document
-                        };
-                        if next != this.hovered_document {
-                            this.hovered_document = next;
-                            cx.notify();
-                        }
-                    }))
                     .child(
                         div()
                             .id(("select-document", document_id))

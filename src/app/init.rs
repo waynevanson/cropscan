@@ -34,7 +34,6 @@ impl CropScanApp {
             next_document_id: 1,
             current_page: 0,
             document_pages: HashMap::new(),
-            hovered_document: None,
             page_generation: 0,
             page_loading: false,
             page_error: None,
