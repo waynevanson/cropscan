@@ -77,7 +77,7 @@ pub struct PixelRect {
 }
 
 /// Minimum output zoom factor.
-pub const MIN_ZOOM: f32 = 1.0;
+pub const MIN_ZOOM: f32 = 0.8;
 /// Maximum output zoom factor.
 pub const MAX_ZOOM: f32 = 4.0;
 fn default_zoom() -> f32 {
@@ -91,7 +91,8 @@ pub struct Transform {
     pub quarter_turns: u8,
     /// Clockwise straightening/tilt angle in degrees.
     pub tilt_degrees: f32,
-    /// Centre zoom multiplier. Values above 1 crop into the selection.
+    /// Centre zoom multiplier. Values below 1 reveal page pixels around the
+    /// selection; values above 1 crop into the selection.
     #[serde(default = "default_zoom")]
     pub zoom: f32,
 }
@@ -137,6 +138,16 @@ impl BufferSection {
     }
 }
 
+/// A low-resolution crop kept in memory so buffer thumbnails can be
+/// regenerated when rotation, tilt, or zoom changes.
+#[derive(Clone, Debug)]
+pub struct ThumbSource {
+    pub image: Arc<RgbaImage>,
+    /// The selection's pixel dimensions inside `image`, before quarter turns.
+    pub selection_width: u32,
+    pub selection_height: u32,
+}
+
 /// One user-drawn selection on a page.
 #[derive(Clone, Debug)]
 pub struct Crop {
@@ -147,29 +158,66 @@ pub struct Crop {
     pub buffer: usize,
     pub transform: Transform,
     /// A low-resolution crop kept in memory so buffer thumbnails can be
-    /// regenerated when rotation/tilt changes.
-    pub thumb_source: Option<Arc<RgbaImage>>,
+    /// regenerated when rotation, tilt, or zoom changes.
+    pub thumb_source: Option<ThumbSource>,
 }
 
-/// Crops a normalised rectangle out of an image.
-pub fn crop_normalized(image: &RgbaImage, rect: NormRect) -> Option<RgbaImage> {
-    let r = rect.pixel_rect(image.width(), image.height());
-    if r.width == 0 || r.height == 0 {
-        return None;
+/// Expands a pixel rectangle around its centre for zoom-out context. Margins
+/// stay equal on both sides and inside the page, so the selection remains
+/// exactly centred for the transform pipeline.
+pub fn expand_pixel_rect(
+    rect: PixelRect,
+    page_width: u32,
+    page_height: u32,
+    requested_factor: f32,
+) -> PixelRect {
+    if rect.width == 0 || rect.height == 0 {
+        return rect;
     }
-    Some(image::imageops::crop_imm(image, r.x, r.y, r.width, r.height).to_image())
+    let requested = if requested_factor.is_finite() {
+        requested_factor.max(1.0)
+    } else {
+        1.0
+    };
+
+    let requested_margin_x = (rect.width as f32 * (requested - 1.0) / 2.0).ceil() as u32;
+    let requested_margin_y = (rect.height as f32 * (requested - 1.0) / 2.0).ceil() as u32;
+    let margin_x = requested_margin_x
+        .min(rect.x)
+        .min(page_width.saturating_sub(rect.x.saturating_add(rect.width)));
+    let margin_y = requested_margin_y
+        .min(rect.y)
+        .min(page_height.saturating_sub(rect.y.saturating_add(rect.height)));
+
+    PixelRect {
+        x: rect.x - margin_x,
+        y: rect.y - margin_y,
+        width: rect.width + margin_x * 2,
+        height: rect.height + margin_y * 2,
+    }
 }
 
-/// Applies quarter turns, tilt, and zoom, always preserving the canvas size
-/// (except for the 90-degree turns, which swap width and height).
-pub fn apply_transform(image: RgbaImage, transform: Transform) -> RgbaImage {
-    let mut output = image;
-    for _ in 0..transform.quarter_turns % 4 {
-        output = rotate90(&output);
+/// Applies quarter turns, tilt, and zoom to an image that may include context
+/// around the selection. `selection_width` and `selection_height` are the
+/// selection's pixel dimensions in the input image, before quarter turns.
+pub fn apply_transform_with_focus(
+    mut image: RgbaImage,
+    transform: Transform,
+    selection_width: u32,
+    selection_height: u32,
+) -> RgbaImage {
+    let turns = transform.quarter_turns % 4;
+    for _ in 0..turns {
+        image = rotate90(&image);
     }
 
-    output = apply_tilt(output, transform.tilt_degrees);
-    apply_zoom(output, transform.zoom)
+    let (output_width, output_height) = if turns % 2 == 1 {
+        (selection_height, selection_width)
+    } else {
+        (selection_width, selection_height)
+    };
+    image = apply_tilt(image, transform.tilt_degrees);
+    apply_zoom(image, transform.zoom, output_width, output_height)
 }
 
 fn apply_tilt(image: RgbaImage, degrees: f32) -> RgbaImage {
@@ -209,26 +257,40 @@ fn apply_tilt(image: RgbaImage, degrees: f32) -> RgbaImage {
     )
 }
 
-fn apply_zoom(image: RgbaImage, zoom: f32) -> RgbaImage {
+fn apply_zoom(image: RgbaImage, zoom: f32, output_width: u32, output_height: u32) -> RgbaImage {
     let zoom = if zoom.is_finite() {
         zoom.clamp(MIN_ZOOM, MAX_ZOOM)
     } else {
         1.0
     };
     let (width, height) = image.dimensions();
-    if width == 0 || height == 0 || zoom <= 1.0 {
+    if width == 0 || height == 0 {
         return image;
     }
 
-    let crop_width = ((width as f32 / zoom).round() as u32).clamp(1, width);
-    let crop_height = ((height as f32 / zoom).round() as u32).clamp(1, height);
+    let output_width = output_width.clamp(1, width);
+    let output_height = output_height.clamp(1, height);
+    let crop_width = ((output_width as f32 / zoom).round() as u32).clamp(1, width);
+    let crop_height = ((output_height as f32 / zoom).round() as u32).clamp(1, height);
+
+    if crop_width == width
+        && crop_height == height
+        && output_width == width
+        && output_height == height
+    {
+        return image;
+    }
+
     let x = (width - crop_width) / 2;
     let y = (height - crop_height) / 2;
     let cropped = image::imageops::crop_imm(&image, x, y, crop_width, crop_height).to_image();
+    if cropped.width() == output_width && cropped.height() == output_height {
+        return cropped;
+    }
     image::imageops::resize(
         &cropped,
-        width,
-        height,
+        output_width,
+        output_height,
         image::imageops::FilterType::Triangle,
     )
 }
@@ -286,13 +348,15 @@ mod tests {
     #[test]
     fn rotation_swaps_dimensions() {
         let image = RgbaImage::from_pixel(30, 10, Rgba([1, 2, 3, 255]));
-        let rotated = apply_transform(
+        let rotated = apply_transform_with_focus(
             image,
             Transform {
                 quarter_turns: 1,
                 tilt_degrees: 0.0,
                 zoom: 1.0,
             },
+            30,
+            10,
         );
         assert_eq!(rotated.dimensions(), (10, 30));
     }
@@ -300,13 +364,15 @@ mod tests {
     #[test]
     fn tilt_keeps_the_canvas_size_and_only_uses_source_pixels() {
         let image = RgbaImage::from_pixel(30, 20, Rgba([1, 2, 3, 255]));
-        let tilted = apply_transform(
+        let tilted = apply_transform_with_focus(
             image,
             Transform {
                 quarter_turns: 0,
                 tilt_degrees: 12.5,
                 zoom: 1.0,
             },
+            30,
+            20,
         );
         assert_eq!(tilted.dimensions(), (30, 20));
         assert!(tilted.pixels().all(|pixel| *pixel == Rgba([1, 2, 3, 255])));
@@ -315,13 +381,15 @@ mod tests {
     #[test]
     fn zoom_keeps_the_canvas_size() {
         let image = RgbaImage::from_pixel(20, 10, Rgba([10, 20, 30, 255]));
-        let zoomed = apply_transform(
+        let zoomed = apply_transform_with_focus(
             image,
             Transform {
                 quarter_turns: 0,
                 tilt_degrees: 0.0,
                 zoom: 2.0,
             },
+            20,
+            10,
         );
         assert_eq!(zoomed.dimensions(), (20, 10));
         assert!(
@@ -329,5 +397,53 @@ mod tests {
                 .pixels()
                 .all(|pixel| *pixel == Rgba([10, 20, 30, 255]))
         );
+    }
+
+    #[test]
+    fn pixel_expansion_stays_inside_the_page() {
+        let centered = PixelRect {
+            x: 400,
+            y: 400,
+            width: 200,
+            height: 200,
+        };
+        let expanded = expand_pixel_rect(centered, 1000, 1000, 1.25);
+        assert_eq!(
+            expanded,
+            PixelRect {
+                x: 375,
+                y: 375,
+                width: 250,
+                height: 250,
+            }
+        );
+
+        let at_edge = PixelRect {
+            x: 0,
+            y: 400,
+            width: 200,
+            height: 200,
+        };
+        let expanded = expand_pixel_rect(at_edge, 1000, 1000, 1.25);
+        assert_eq!(expanded.x, 0);
+        assert_eq!(expanded.width, 200);
+        assert_eq!(expanded.y, 375);
+        assert_eq!(expanded.height, 250);
+    }
+
+    #[test]
+    fn zooming_out_uses_context_and_preserves_selection_size() {
+        let image = RgbaImage::from_pixel(10, 10, Rgba([10, 20, 30, 255]));
+        let zoomed = apply_transform_with_focus(
+            image,
+            Transform {
+                quarter_turns: 0,
+                tilt_degrees: 0.0,
+                zoom: 0.8,
+            },
+            8,
+            8,
+        );
+        assert_eq!(zoomed.dimensions(), (8, 8));
     }
 }

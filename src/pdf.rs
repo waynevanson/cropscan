@@ -4,6 +4,7 @@ use anyhow::{Context, Result, bail};
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_interpret::util::TransformExt;
 use hayro::hayro_syntax::Pdf;
+use hayro::hayro_syntax::page::Page;
 use hayro::kurbo::Affine;
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::vello_cpu::peniko::ImageAlphaType;
@@ -11,7 +12,7 @@ use hayro::vello_cpu::{Pixmap, RasterizerSettings, RenderContext, Resources, Tar
 use hayro::{PixmapSettings, RenderCache, RenderSettings, render, render_into};
 use image::RgbaImage;
 
-use crate::model::NormRect;
+use crate::model::{NormRect, PixelRect, expand_pixel_rect};
 
 /// A rendered PDF page in unpremultiplied RGBA order.
 #[derive(Clone)]
@@ -84,16 +85,26 @@ pub fn render_page(bytes: &Arc<Vec<u8>>, page_index: usize, scale: f32) -> Resul
     })
 }
 
-/// Rasterises only the part of a page covered by `rect` at `scale` times PDF
+/// Returns the pixel dimensions a page is rendered at for `scale`. This matches
+/// the dimensions used by [`render_page`].
+pub fn pixel_size(page_size: (f32, f32), scale: f32) -> (u32, u32) {
+    (
+        u32::from((page_size.0 * scale) as u16),
+        u32::from((page_size.1 * scale) as u16),
+    )
+}
+
+/// Rasterises only the requested pixel region of a page at `scale` times PDF
 /// points. The result is the same pixel grid a full-page render followed by a
 /// crop would produce, but memory and rasterisation work are proportional to
-/// the crop instead of the page.
-pub fn render_page_region(
+/// the region instead of the page.
+pub fn render_page_selection(
     bytes: &Arc<Vec<u8>>,
     page_index: usize,
     scale: f32,
     rect: NormRect,
-) -> Result<PageBitmap> {
+    context_factor: f32,
+) -> Result<(PageBitmap, u32, u32)> {
     let pdf =
         Pdf::new(bytes.clone()).map_err(|err| anyhow::anyhow!("not a readable PDF ({err:?})"))?;
     let pages = pdf.pages();
@@ -101,12 +112,14 @@ pub fn render_page_region(
         .get(page_index)
         .with_context(|| format!("page {} does not exist", page_index + 1))?;
 
-    // Match `render_page`'s dimensions so normalised crops map to exactly the
-    // same pixels whether they are rendered on their own or taken from a page.
-    let (page_width, page_height) = page.render_dimensions();
-    let full_width = u32::from((page_width * scale) as u16);
-    let full_height = u32::from((page_height * scale) as u16);
-    let region = rect.pixel_rect(full_width, full_height);
+    let (page_width, page_height) = pixel_size(page.render_dimensions(), scale);
+    let selection = rect.pixel_rect(page_width, page_height);
+    let expanded = expand_pixel_rect(selection, page_width, page_height, context_factor);
+    let bitmap = render_page_region_inner(page, scale, expanded)?;
+    Ok((bitmap, selection.width, selection.height))
+}
+
+fn render_page_region_inner(page: &Page<'_>, scale: f32, region: PixelRect) -> Result<PageBitmap> {
     if region.width == 0 || region.height == 0 {
         bail!("the region does not cover any pixels");
     }

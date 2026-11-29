@@ -19,8 +19,8 @@ use image::RgbaImage;
 use smallvec::smallvec;
 
 use crate::model::{
-    BufferSection, Crop, MAX_ZOOM, MIN_ZOOM, NormPoint, NormRect, Transform, apply_transform,
-    crop_normalized, downscale_to_fit,
+    BufferSection, Crop, MAX_ZOOM, MIN_ZOOM, NormPoint, NormRect, PixelRect, ThumbSource,
+    Transform, apply_transform_with_focus, downscale_to_fit, expand_pixel_rect,
 };
 use crate::pdf::{self, PageBitmap};
 use crate::project::{self, ProjectDocumentSnapshot, ProjectSelection, ProjectSnapshot};
@@ -69,8 +69,11 @@ struct PagePreview {
 /// selection page shows the same pixels the exporter writes.
 struct DetailImage {
     crop_id: u64,
-    /// Untransformed selection pixels at `SAVE_SCALE`.
+    /// Untransformed page pixels at `SAVE_SCALE`, including the zoom-out context.
     base: Arc<RgbaImage>,
+    /// The selection's pixel dimensions inside `base`, before quarter turns.
+    selection_width: u32,
+    selection_height: u32,
     /// `base` with the selection transformation applied.
     render: Arc<RenderImage>,
 }
@@ -1216,9 +1219,9 @@ impl CropScanApp {
             if crop.document_id == document_id
                 && crop.page == page
                 && crop.thumb_source.is_none()
-                && let Some(region) = crop_normalized(image, crop.rect)
+                && let Some(source) = thumbnail_source_from_image(image, crop.rect)
             {
-                crop.thumb_source = Some(Arc::new(downscale_to_fit(region, THUMBNAIL_SIDE)));
+                crop.thumb_source = Some(source);
                 changed_buffers.push(crop.buffer);
             }
         }
@@ -1386,8 +1389,13 @@ impl CropScanApp {
             let rendered = cx
                 .background_executor()
                 .spawn(async move {
-                    let bitmap = pdf::render_page_region(&bytes, page, SAVE_SCALE, rect)?;
-                    bitmap.to_rgba_image()
+                    let (bitmap, selection_width, selection_height) =
+                        pdf::render_page_selection(&bytes, page, SAVE_SCALE, rect, 1.0 / MIN_ZOOM)?;
+                    Ok::<_, anyhow::Error>((
+                        bitmap.to_rgba_image()?,
+                        selection_width,
+                        selection_height,
+                    ))
                 })
                 .await;
 
@@ -1397,7 +1405,9 @@ impl CropScanApp {
                 }
                 this.detail_loading = None;
                 match rendered {
-                    Ok(base) => this.install_detail_image(id, base, cx),
+                    Ok((base, selection_width, selection_height)) => {
+                        this.install_detail_image(id, base, selection_width, selection_height, cx)
+                    }
                     Err(err) => {
                         this.status = format!("Could not render the selection: {err:#}");
                         cx.notify();
@@ -1409,16 +1419,30 @@ impl CropScanApp {
         .detach();
     }
 
-    fn install_detail_image(&mut self, id: u64, base: RgbaImage, cx: &mut Context<Self>) {
+    fn install_detail_image(
+        &mut self,
+        id: u64,
+        base: RgbaImage,
+        selection_width: u32,
+        selection_height: u32,
+        cx: &mut Context<Self>,
+    ) {
         let Some(crop) = self.crops.iter().find(|crop| crop.id == id) else {
             return;
         };
         let transform = crop.transform;
         let base = Arc::new(base);
-        let render = render_image(apply_transform((*base).clone(), transform));
+        let render = render_image(apply_transform_with_focus(
+            (*base).clone(),
+            transform,
+            selection_width,
+            selection_height,
+        ));
         self.detail_cache.insert(DetailImage {
             crop_id: id,
             base,
+            selection_width,
+            selection_height,
             render,
         });
         if self.open_selection == Some(id) {
@@ -1445,7 +1469,13 @@ impl CropScanApp {
         // `rebuild_crop_thumbnail` has already refreshed the low-resolution
         // fallback the selection page shows in the meantime.
         if let Some(detail) = self.detail_cache.get_mut(id) {
-            detail.render = render_image(apply_transform((*detail.base).clone(), transform));
+            let render = render_image(apply_transform_with_focus(
+                (*detail.base).clone(),
+                transform,
+                detail.selection_width,
+                detail.selection_height,
+            ));
+            detail.render = render;
         }
         if self.open_selection == Some(id) {
             self.detail_placeholder = self
@@ -1855,6 +1885,90 @@ impl CropScanApp {
         }
     }
 
+    /// Bakes the current zoom into the selection rectangle, then resets zoom to
+    /// 100%. Zooming out expands the selection into the surrounding page, while
+    /// zooming in shrinks it to the visible centre.
+    fn set_selection_to_zoom(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(index) = self.crops.iter().position(|crop| crop.id == id) else {
+            return;
+        };
+        let zoom = self.crops[index].transform.zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        if (zoom - 1.0).abs() < 0.005 {
+            self.status = "The selection is already at 100% zoom.".into();
+            cx.notify();
+            return;
+        }
+
+        let old_rect = self.crops[index].rect;
+        let page_number = self.crops[index].page;
+        let Some(page_size) = self
+            .documents
+            .iter()
+            .find(|document| document.id == self.crops[index].document_id)
+            .and_then(|document| document.page_sizes.get(page_number))
+            .copied()
+        else {
+            self.status = "Could not find the page for this selection.".into();
+            cx.notify();
+            return;
+        };
+        let (page_width, page_height) = pdf::pixel_size(page_size, SAVE_SCALE);
+        let selection = old_rect.pixel_rect(page_width, page_height);
+        let new_pixels = if zoom < 1.0 {
+            expand_pixel_rect(selection, page_width, page_height, 1.0 / zoom)
+        } else {
+            let scale = 1.0 / zoom;
+            let width = ((selection.width as f32 * scale).round() as u32).clamp(1, page_width);
+            let height = ((selection.height as f32 * scale).round() as u32).clamp(1, page_height);
+            let center_x = selection.x as f32 + selection.width as f32 / 2.0;
+            let center_y = selection.y as f32 + selection.height as f32 / 2.0;
+            PixelRect {
+                x: (center_x - width as f32 / 2.0)
+                    .round()
+                    .clamp(0.0, page_width.saturating_sub(width) as f32) as u32,
+                y: (center_y - height as f32 / 2.0)
+                    .round()
+                    .clamp(0.0, page_height.saturating_sub(height) as f32)
+                    as u32,
+                width,
+                height,
+            }
+        };
+        let new_rect = NormRect {
+            x: new_pixels.x as f32 / page_width as f32,
+            y: new_pixels.y as f32 / page_height as f32,
+            w: new_pixels.width as f32 / page_width as f32,
+            h: new_pixels.height as f32 / page_height as f32,
+        };
+
+        let same_page = self.current_document_id == Some(self.crops[index].document_id)
+            && self.current_page == self.crops[index].page;
+        let thumb_source = if same_page {
+            self.make_thumbnail_source(new_rect)
+        } else {
+            None
+        };
+
+        let crop = &mut self.crops[index];
+        crop.rect = new_rect;
+        crop.transform.zoom = 1.0;
+        crop.thumb_source = thumb_source;
+
+        self.thumbnails.remove(&id);
+        self.detail_cache.remove(id);
+        self.detail_generation += 1;
+        self.detail_loading = None;
+        if self.crops[index].thumb_source.is_some() {
+            self.rebuild_crop_thumbnail(id);
+        } else {
+            self.hydrate_missing_thumbnails(cx);
+        }
+        self.request_detail_image(id, cx);
+        self.status = format!("Set the selection to the {:.0}% zoom.", zoom * 100.0);
+        self.mark_dirty(cx);
+        cx.notify();
+    }
+
     fn begin_tilt_drag(&mut self, id: u64, position: Point<Pixels>, cx: &mut Context<Self>) {
         self.tilt_drag_crop = Some(id);
         self.update_tilt_from_position(id, position, cx);
@@ -1922,21 +2036,26 @@ impl CropScanApp {
     }
 
     fn rebuild_crop_thumbnail(&mut self, id: u64) {
-        let Some((base, transform)) =
+        let Some((source, transform)) =
             self.crops
                 .iter()
                 .find(|crop| crop.id == id)
                 .and_then(|crop| {
                     crop.thumb_source
                         .as_ref()
-                        .map(|base| (base.clone(), crop.transform))
+                        .map(|source| (source.clone(), crop.transform))
                 })
         else {
             self.thumbnails.remove(&id);
             return;
         };
 
-        let transformed = apply_transform((*base).clone(), transform);
+        let transformed = apply_transform_with_focus(
+            (*source.image).clone(),
+            transform,
+            source.selection_width,
+            source.selection_height,
+        );
         self.thumbnails.insert(id, render_image(transformed));
     }
 
@@ -1948,12 +2067,17 @@ impl CropScanApp {
             .filter_map(|crop| {
                 crop.thumb_source
                     .as_ref()
-                    .map(|base| (crop.id, crop.transform, base.clone()))
+                    .map(|source| (crop.id, crop.transform, source.clone()))
             })
             .collect::<Vec<_>>();
 
-        for (id, transform, base) in items {
-            let transformed = apply_transform((*base).clone(), transform);
+        for (id, transform, source) in items {
+            let transformed = apply_transform_with_focus(
+                (*source.image).clone(),
+                transform,
+                source.selection_width,
+                source.selection_height,
+            );
             self.thumbnails.insert(id, render_image(transformed));
         }
     }
@@ -2279,8 +2403,13 @@ impl CropScanApp {
             thumb_source: Some(thumb_source.clone()),
         });
 
-        self.thumbnails
-            .insert(id, render_image((*thumb_source).clone()));
+        let thumbnail = apply_transform_with_focus(
+            (*thumb_source.image).clone(),
+            Transform::default(),
+            thumb_source.selection_width,
+            thumb_source.selection_height,
+        );
+        self.thumbnails.insert(id, render_image(thumbnail));
 
         self.status = format!(
             "Added a selection on page {} to {buffer_name}.",
@@ -2356,6 +2485,8 @@ impl CropScanApp {
         self.crops[index].rect = resize.current;
         self.crops[index].thumb_source = Some(thumb_source);
         self.detail_cache.remove(resize.crop_id);
+        self.detail_generation += 1;
+        self.detail_loading = None;
         self.rebuild_crop_thumbnail(resize.crop_id);
         self.status = format!("Resized the selection on page {}.", page + 1);
         self.mark_dirty(cx);
@@ -2405,6 +2536,8 @@ impl CropScanApp {
         self.crops[index].rect = moving.current;
         self.crops[index].thumb_source = Some(thumb_source);
         self.detail_cache.remove(moving.crop_id);
+        self.detail_generation += 1;
+        self.detail_loading = None;
         self.rebuild_crop_thumbnail(moving.crop_id);
         self.status = format!("Moved the selection on page {}.", page + 1);
         self.mark_dirty(cx);
@@ -2573,10 +2706,9 @@ impl CropScanApp {
             .map(|preview| preview.bitmap.width() as f32 / preview.bitmap.height().max(1) as f32)
     }
 
-    fn make_thumbnail_source(&self, rect: NormRect) -> Option<Arc<RgbaImage>> {
+    fn make_thumbnail_source(&self, rect: NormRect) -> Option<ThumbSource> {
         let preview = self.page_preview.as_ref()?;
-        let crop = crop_normalized(&preview.bitmap, rect)?;
-        Some(Arc::new(downscale_to_fit(crop, THUMBNAIL_SIDE)))
+        thumbnail_source_from_image(&preview.bitmap, rect)
     }
 
     fn start_sidebar_resize(
@@ -3485,6 +3617,7 @@ impl CropScanApp {
         };
 
         let zoom_fraction = ((transform.zoom - MIN_ZOOM) / (MAX_ZOOM - MIN_ZOOM)).clamp(0.0, 1.0);
+        let can_set_zoom = !self.busy && (transform.zoom - 1.0).abs() > 0.005;
         let tilt_fraction = ((transform.tilt_degrees + 45.0) / 90.0).clamp(0.0, 1.0);
         let zoom_slider = slider_track(self.zoom_slider_bounds.clone(), zoom_fraction, *theme);
         let tilt_slider = slider_track(self.tilt_slider_bounds.clone(), tilt_fraction, *theme);
@@ -3677,6 +3810,17 @@ impl CropScanApp {
                                                 }),
                                             )
                                             .child(zoom_slider),
+                                    )
+                                    .child(
+                                        action_button("Set selection", can_set_zoom, theme)
+                                            .id(("selection-set-zoom", id))
+                                            .when(can_set_zoom, |button| {
+                                                button.on_click(cx.listener(
+                                                    move |this, _, _, cx| {
+                                                        this.set_selection_to_zoom(id, cx)
+                                                    },
+                                                ))
+                                            }),
                                     ),
                             )
                             .child(
@@ -4642,6 +4786,40 @@ fn render_image(mut image: RgbaImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(smallvec![image::Frame::new(image)]))
 }
 
+fn thumbnail_source_from_image(image: &RgbaImage, rect: NormRect) -> Option<ThumbSource> {
+    let (page_width, page_height) = image.dimensions();
+    let selection = rect.pixel_rect(page_width, page_height);
+    let expanded = expand_pixel_rect(selection, page_width, page_height, 1.0 / MIN_ZOOM);
+    if expanded.width == 0 || expanded.height == 0 {
+        return None;
+    }
+
+    let region = image::imageops::crop_imm(
+        image,
+        expanded.x,
+        expanded.y,
+        expanded.width,
+        expanded.height,
+    )
+    .to_image();
+    let resized = downscale_to_fit(region, THUMBNAIL_SIDE);
+    if resized.width() == 0 || resized.height() == 0 {
+        return None;
+    }
+
+    let resized_width = resized.width();
+    let resized_height = resized.height();
+    let scale_x = resized_width as f32 / expanded.width as f32;
+    let scale_y = resized_height as f32 / expanded.height as f32;
+    Some(ThumbSource {
+        image: Arc::new(resized),
+        selection_width: ((selection.width as f32 * scale_x).round() as u32)
+            .clamp(1, resized_width),
+        selection_height: ((selection.height as f32 * scale_y).round() as u32)
+            .clamp(1, resized_height),
+    })
+}
+
 fn save_crops(
     sources: &HashMap<u64, Arc<Vec<u8>>>,
     jobs: &[SaveJob],
@@ -4671,10 +4849,19 @@ fn save_crops(
         // whole page and throw most of it away. Multiple crops still share one
         // page render, which avoids decoding the page once per crop.
         if let [job] = page_jobs.as_slice() {
-            match pdf::render_page_region(bytes, page, SAVE_SCALE, job.rect)
-                .and_then(|bitmap| bitmap.to_rgba_image())
-            {
-                Ok(crop) => save_crop(crop, job, page, dir, &mut report),
+            match pdf::render_page_selection(bytes, page, SAVE_SCALE, job.rect, 1.0 / MIN_ZOOM)
+                .and_then(|(bitmap, selection_width, selection_height)| {
+                    Ok((bitmap.to_rgba_image()?, selection_width, selection_height))
+                }) {
+                Ok((crop, selection_width, selection_height)) => save_crop(
+                    crop,
+                    selection_width,
+                    selection_height,
+                    job,
+                    page,
+                    dir,
+                    &mut report,
+                ),
                 Err(err) => report.errors.push(format!("page {}: {err:#}", page + 1)),
             }
             continue;
@@ -4694,24 +4881,51 @@ fn save_crops(
             }
         };
 
+        let (page_width, page_height) = page_image.dimensions();
         for job in page_jobs {
-            let Some(crop) = crop_normalized(&page_image, job.rect) else {
+            let selection = job.rect.pixel_rect(page_width, page_height);
+            let expanded = expand_pixel_rect(selection, page_width, page_height, 1.0 / MIN_ZOOM);
+            if expanded.width == 0 || expanded.height == 0 {
                 report.errors.push(format!(
                     "crop {} on page {}: empty crop",
                     job.crop_id,
                     page + 1
                 ));
                 continue;
-            };
-            save_crop(crop, job, page, dir, &mut report);
+            }
+            let crop = image::imageops::crop_imm(
+                &page_image,
+                expanded.x,
+                expanded.y,
+                expanded.width,
+                expanded.height,
+            )
+            .to_image();
+            save_crop(
+                crop,
+                selection.width,
+                selection.height,
+                job,
+                page,
+                dir,
+                &mut report,
+            );
         }
     }
 
     Ok(report)
 }
 
-fn save_crop(crop: RgbaImage, job: &SaveJob, page: usize, dir: &Path, report: &mut SaveReport) {
-    let output = apply_transform(crop, job.transform);
+fn save_crop(
+    crop: RgbaImage,
+    selection_width: u32,
+    selection_height: u32,
+    job: &SaveJob,
+    page: usize,
+    dir: &Path,
+    report: &mut SaveReport,
+) {
+    let output = apply_transform_with_focus(crop, job.transform, selection_width, selection_height);
     let document_slug = slugify(&job.document_name);
     let document_slug = if document_slug.is_empty() {
         "document".to_string()
