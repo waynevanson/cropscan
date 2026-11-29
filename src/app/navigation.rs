@@ -31,7 +31,7 @@ impl CropScanApp {
         if changed || self.page_preview.is_none() {
             self.render_current_page(cx);
         }
-        self.mark_dirty(cx);
+        self.mark_view_change(cx);
     }
     pub(super) fn current_view_state(&self) -> ViewState {
         ViewState {
@@ -137,7 +137,7 @@ impl CropScanApp {
             self.buffer_crop_count(index),
             self.buffers[index].name
         );
-        self.mark_dirty(cx);
+        self.mark_view_change(cx);
     }
 
     pub(super) fn close_buffer_page(&mut self, cx: &mut Context<Self>) {

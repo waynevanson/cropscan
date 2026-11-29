@@ -17,6 +17,7 @@ pub(super) const MAX_SIDEBAR_WIDTH: f32 = 640.0;
 pub(super) const MIN_MAIN_WIDTH: f32 = 360.0;
 pub(super) const MIN_ACCORDION_HEIGHT: f32 = 80.0;
 pub(super) const MAX_ACCORDION_HEIGHT: f32 = 760.0;
+pub(super) const MAX_UNDO_HISTORY: usize = 100;
 
 pub(super) const BUFFER_COLORS: [u32; 8] = [
     0x2563eb, 0x059669, 0xd97706, 0xdc2626, 0x7c3aed, 0xdb2777, 0x0d9488, 0x65a30d,

@@ -73,7 +73,7 @@ pub struct ProjectDocument {
 }
 
 /// A saved crop.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProjectSelection {
     pub id: u64,
     pub document_id: u64,
@@ -109,6 +109,7 @@ pub struct LoadedProject {
 }
 
 /// A document to write while saving.
+#[derive(Clone)]
 pub struct ProjectDocumentSnapshot {
     pub id: u64,
     pub name: String,
@@ -118,6 +119,7 @@ pub struct ProjectDocumentSnapshot {
 }
 
 /// The current editor state to persist.
+#[derive(Clone)]
 pub struct ProjectSnapshot {
     pub documents: Vec<ProjectDocumentSnapshot>,
     pub buffers: Vec<BufferSection>,

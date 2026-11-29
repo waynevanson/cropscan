@@ -28,20 +28,6 @@ impl CropScanApp {
         }
     }
 
-    pub fn save_project(&mut self, cx: &mut Context<Self>) {
-        if self.busy {
-            self.status = "Please wait for the current operation to finish.".into();
-            cx.notify();
-            return;
-        }
-
-        let Some(dir) = self.project_dir.clone() else {
-            self.pick_save_project_folder(cx);
-            return;
-        };
-        self.save_project_to(dir, cx);
-    }
-
     pub fn pick_save_project_as(&mut self, cx: &mut Context<Self>) {
         if self.busy {
             self.status = "Please wait for the current operation to finish.".into();
@@ -329,6 +315,7 @@ impl CropScanApp {
             self.render_current_page(cx);
         }
         self.hydrate_missing_thumbnails(cx);
+        self.reset_undo_history();
         cx.notify();
     }
 
@@ -378,13 +365,23 @@ impl CropScanApp {
     }
 
     pub(super) fn mark_dirty(&mut self, cx: &mut Context<Self>) {
+        self.record_undo_snapshot();
+        self.persist_changes(cx);
+    }
+
+    pub(super) fn mark_view_change(&mut self, cx: &mut Context<Self>) {
+        self.sync_undo_history_view();
+        self.persist_changes(cx);
+    }
+
+    pub(super) fn persist_changes(&mut self, cx: &mut Context<Self>) {
         self.dirty = true;
         self.revision = self.revision.wrapping_add(1);
         if !self.saving_project
             && self.project_dir.is_some()
             && let Err(err) = self.persist_project()
         {
-            self.status = format!("Could not save the project: {err:#}");
+            self.status = format!("Could not auto-save the project: {err:#}");
             log::warn!("failed to auto-save project: {err:#}");
         }
         cx.notify();

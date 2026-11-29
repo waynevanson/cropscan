@@ -92,9 +92,9 @@ MyScanProject/
     0002.pdf
 ```
 
-Choose **Save** the first time to pick a project folder. After that, changes are
-written to the project automatically. **Save as...** copies the project to a new
-folder, including all of its PDFs. **Open...** loads a project folder and
+Choose **Save as...** the first time to pick a project folder. After that,
+changes are written to the project automatically. **Save as...** copies the
+project to a new folder, including all of its PDFs. **Open...** loads a project folder and
 restores every PDF, crop, buffer selection, rotation, tilt, and zoom. When no
 path is given on the command line, CropScan reopens the project that was open
 when it last exited.
@@ -116,15 +116,16 @@ document id, so importing several files with the same name is safe.
 3. Use the **Buffer selections** accordion to browse selection thumbnails.
 4. Press **Open** to see the buffer image grid, then click any selection to open
    the full-page detail view and adjust its zone, rotation, and tilt. Drag the
-   image to move the selection zone. Selection thumbnails in the sidebar open
-   the same view.
+   image to move the selection zone, or drag its corner and edge handles to
+   resize it. Selection thumbnails in the sidebar open the same view.
 5. Choose an output directory (defaults to `~/Pictures/CropScan`), then press
    **Save images**.
 
 Keyboard shortcuts:
 
-- `Ctrl+S` save the project
 - `Ctrl+Shift+S` save the project to another folder
+- `Ctrl+Z` undo the last change
+- `Ctrl+Shift+Z` or `Ctrl+Y` redo the last change
 - `Ctrl+O` open a project folder
 - `Ctrl+I` import PDFs
 - `Ctrl+Q` quit

@@ -17,17 +17,21 @@ impl CropScanApp {
             .project_dir
             .as_ref()
             .map(|path| path.display().to_string())
-            .unwrap_or_else(|| "Save the project to keep its PDFs and selections.".into());
+            .unwrap_or_else(|| {
+                "Use Save as... to choose a folder. Changes then save automatically.".into()
+            });
         let dirty_label = if self.project_dir.is_none() {
             if self.documents.is_empty() {
                 "No folder"
             } else {
-                "Not saved"
+                "Choose a folder"
             }
+        } else if self.busy || self.saving_project {
+            "Saving..."
         } else if self.dirty {
-            "Unsaved changes"
+            "Auto-save failed"
         } else {
-            "Saved"
+            "Auto-saved"
         };
         let output_text = self
             .save_dir
@@ -100,14 +104,24 @@ impl CropScanApp {
                             .child(
                                 div()
                                     .flex()
+                                    .flex_wrap()
                                     .gap_2()
                                     .child(
-                                        action_button("Save", !self.busy, theme)
-                                            .id("save-project")
-                                            .when(!self.busy, |button| {
-                                                button.on_click(cx.listener(|this, _, _, cx| {
-                                                    this.save_project(cx)
-                                                }))
+                                        action_button("Undo", !self.busy && self.can_undo(), theme)
+                                            .id("undo-project")
+                                            .when(!self.busy && self.can_undo(), |button| {
+                                                button.on_click(
+                                                    cx.listener(|this, _, _, cx| this.undo(cx)),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        action_button("Redo", !self.busy && self.can_redo(), theme)
+                                            .id("redo-project")
+                                            .when(!self.busy && self.can_redo(), |button| {
+                                                button.on_click(
+                                                    cx.listener(|this, _, _, cx| this.redo(cx)),
+                                                )
                                             }),
                                     )
                                     .child(

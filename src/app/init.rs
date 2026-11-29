@@ -22,11 +22,13 @@ impl CropScanApp {
             }
         });
 
-        Self {
+        let mut app = Self {
             project_dir: None,
             dirty: false,
             revision: 0,
             project_generation: 0,
+            undo_history: Vec::new(),
+            redo_history: Vec::new(),
             documents: Vec::new(),
             current_document_id: None,
             next_document_id: 1,
@@ -84,7 +86,9 @@ impl CropScanApp {
             _bounds_subscription: bounds_subscription,
             _activation_subscription: activation_subscription,
             _release_subscription: release_subscription,
-        }
+        };
+        app.reset_undo_history();
+        app
     }
 
     pub(super) fn remember_window_bounds(&mut self, window: &Window, cx: &mut Context<Self>) {

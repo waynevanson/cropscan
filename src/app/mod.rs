@@ -35,6 +35,7 @@ mod constants;
 mod details;
 mod documents;
 mod helpers;
+mod history;
 mod init;
 mod layout;
 mod navigation;
@@ -252,6 +253,8 @@ pub struct CropScanApp {
     dirty: bool,
     revision: u64,
     project_generation: u64,
+    undo_history: Vec<ProjectSnapshot>,
+    redo_history: Vec<ProjectSnapshot>,
 
     documents: Vec<PdfDocument>,
     current_document_id: Option<u64>,

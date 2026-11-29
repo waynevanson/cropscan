@@ -15,7 +15,7 @@ use gpui_platform::application;
 
 actions!(
     cropscan,
-    [Quit, SaveProject, SaveProjectAs, OpenProject, ImportPdf]
+    [Quit, SaveProjectAs, OpenProject, ImportPdf, Undo, Redo]
 );
 
 fn main() {
@@ -25,10 +25,12 @@ fn main() {
     application().run(move |cx: &mut App| {
         cx.bind_keys([
             KeyBinding::new("ctrl-q", Quit, None),
-            KeyBinding::new("ctrl-s", SaveProject, None),
             KeyBinding::new("ctrl-shift-s", SaveProjectAs, None),
             KeyBinding::new("ctrl-o", OpenProject, None),
             KeyBinding::new("ctrl-i", ImportPdf, None),
+            KeyBinding::new("ctrl-z", Undo, None),
+            KeyBinding::new("ctrl-shift-z", Redo, None),
+            KeyBinding::new("ctrl-y", Redo, None),
         ]);
         cx.on_action(|_: &Quit, cx| cx.quit());
 
@@ -55,11 +57,6 @@ fn main() {
                     let app = cx.new(|cx| CropScanApp::new(window, cx));
                     let weak = app.downgrade();
 
-                    let save_app = weak.clone();
-                    cx.on_action(move |_: &SaveProject, cx| {
-                        save_app.update(cx, |app, cx| app.save_project(cx)).ok();
-                    });
-
                     let save_as_app = weak.clone();
                     cx.on_action(move |_: &SaveProjectAs, cx| {
                         save_as_app
@@ -72,6 +69,16 @@ fn main() {
                         open_app
                             .update(cx, |app, cx| app.pick_open_project(cx))
                             .ok();
+                    });
+
+                    let undo_app = weak.clone();
+                    cx.on_action(move |_: &Undo, cx| {
+                        undo_app.update(cx, |app, cx| app.undo(cx)).ok();
+                    });
+
+                    let redo_app = weak.clone();
+                    cx.on_action(move |_: &Redo, cx| {
+                        redo_app.update(cx, |app, cx| app.redo(cx)).ok();
                     });
 
                     let import_app = weak;

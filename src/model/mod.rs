@@ -125,7 +125,7 @@ impl Transform {
 
 /// A named destination for crops. Older projects stored a shared output
 /// transformation here; new projects keep transformations on each selection.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BufferSection {
     pub name: String,
     pub transform: Transform,

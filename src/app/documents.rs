@@ -216,7 +216,7 @@ impl CropScanApp {
         self.open_buffer = None;
         self.view_history.clear();
         self.render_current_page(cx);
-        self.mark_dirty(cx);
+        self.mark_view_change(cx);
     }
 
     pub(super) fn remember_current_page(&mut self) {
@@ -267,6 +267,6 @@ impl CropScanApp {
         self.current_page = page;
         self.document_pages.insert(document_id, page);
         self.render_current_page(cx);
-        self.mark_dirty(cx);
+        self.mark_view_change(cx);
     }
 }
