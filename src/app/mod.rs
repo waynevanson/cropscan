@@ -41,6 +41,7 @@ mod navigation;
 mod pages;
 mod projects;
 mod save;
+mod selection_view;
 mod theme;
 mod transform;
 mod ui;
@@ -211,6 +212,17 @@ struct SelectionPanDrag {
     image_aspect: f32,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct SelectionResize {
+    crop_id: u64,
+    handle: CropHandle,
+    page_handle: CropHandle,
+    start: Point<Pixels>,
+    effective: NormRect,
+    image_aspect: f32,
+    quarter_turns: u8,
+}
+
 #[derive(Clone)]
 struct SaveJob {
     crop_id: u64,
@@ -286,6 +298,8 @@ pub struct CropScanApp {
     zoom_drag_crop: Option<u64>,
     selection_viewer_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     selection_pan: Option<SelectionPanDrag>,
+    selection_resize: Option<SelectionResize>,
+    selection_handle_hover: Option<CropHandle>,
     open_selection: Option<u64>,
     open_buffer: Option<usize>,
     view_history: Vec<ViewState>,

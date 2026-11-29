@@ -61,6 +61,8 @@ impl CropScanApp {
             zoom_drag_crop: None,
             selection_viewer_bounds: Rc::new(RefCell::new(None)),
             selection_pan: None,
+            selection_resize: None,
+            selection_handle_hover: None,
             open_selection: None,
             open_buffer: None,
             view_history: Vec::new(),

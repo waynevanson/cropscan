@@ -302,6 +302,8 @@ impl CropScanApp {
         self.zoom_drag_crop = None;
         self.zoom_slider_bounds.borrow_mut().take();
         self.selection_pan = None;
+        self.selection_resize = None;
+        self.selection_handle_hover = None;
         self.open_selection = None;
         self.open_buffer = None;
         self.view_history.clear();

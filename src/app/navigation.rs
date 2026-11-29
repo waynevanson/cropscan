@@ -98,6 +98,8 @@ impl CropScanApp {
         self.zoom_drag_crop = None;
         self.zoom_slider_bounds.borrow_mut().take();
         self.selection_pan = None;
+        self.selection_resize = None;
+        self.selection_handle_hover = None;
         if let Some(id) = self.open_selection {
             self.ensure_selection_page_preview(id, cx);
             self.request_detail_image(id, cx);
@@ -161,6 +163,8 @@ impl CropScanApp {
         self.zoom_drag_crop = None;
         self.zoom_slider_bounds.borrow_mut().take();
         self.selection_pan = None;
+        self.selection_resize = None;
+        self.selection_handle_hover = None;
         self.status = "Adjust the transformations for this selection.".into();
         self.ensure_selection_page_preview(id, cx);
         self.request_detail_image(id, cx);

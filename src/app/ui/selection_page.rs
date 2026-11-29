@@ -23,9 +23,12 @@ impl CropScanApp {
         // preview through a clipped viewport. This reuses one GPU texture
         // instead of cropping, resizing, and re-rendering a thumbnail on every
         // mouse move.
-        let fast_pan_preview = self
+        let active_zone_drag = self
             .selection_pan
-            .filter(|pan| pan.crop_id == id)
+            .map(|pan| pan.crop_id)
+            .or_else(|| self.selection_resize.map(|resize| resize.crop_id));
+        let fast_pan_preview = active_zone_drag
+            .filter(|crop_id| *crop_id == id)
             .and_then(|_| {
                 if !transform.quarter_turns.is_multiple_of(4)
                     || transform.tilt_degrees.abs() >= 0.01
@@ -155,11 +158,40 @@ impl CropScanApp {
             );
 
         let viewer_bounds = self.selection_viewer_bounds.clone();
+        let viewer_aspect = self.detail_render(id).and_then(|render| {
+            let size = render.size(0);
+            (size.width.0 > 0 && size.height.0 > 0)
+                .then(|| size.width.0 as f32 / size.height.0 as f32)
+        });
+        let hovered_handle = self
+            .selection_handle_hover
+            .filter(|_| self.open_selection == Some(id));
         let viewer_cursor = if self.selection_pan.is_some() {
             CursorStyle::ClosedHand
+        } else if let Some(handle) = self
+            .selection_resize
+            .map(|resize| resize.handle)
+            .or(hovered_handle)
+        {
+            handle.cursor()
         } else {
             CursorStyle::OpenHand
         };
+        let handles = viewer_aspect.map(|aspect| {
+            let color = theme.accent;
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let image_bounds = contained_bounds(bounds, aspect);
+                    window.paint_quad(outline(image_bounds, color, BorderStyle::Solid));
+                    paint_selection_handles(window, image_bounds, color);
+                },
+            )
+            .size_full()
+            .absolute()
+            .inset_0()
+            .into_any_element()
+        });
 
         let transformations_card =
             div()
@@ -351,20 +383,21 @@ impl CropScanApp {
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                                    this.begin_selection_pan(id, event.position, cx)
+                                    this.begin_selection_view_drag(id, event.position, cx)
                                 }),
                             )
                             .on_mouse_move(cx.listener(Self::on_selection_pan_move))
                             .on_mouse_up(
                                 MouseButton::Left,
-                                cx.listener(|this, _, _, cx| this.finish_selection_pan(cx)),
+                                cx.listener(|this, _, _, cx| this.finish_selection_view_drag(cx)),
                             )
                             .on_mouse_up_out(
                                 MouseButton::Left,
-                                cx.listener(|this, _, _, cx| this.finish_selection_pan(cx)),
+                                cx.listener(|this, _, _, cx| this.finish_selection_view_drag(cx)),
                             )
                             .child(div().absolute().inset_0())
-                            .child(thumbnail),
+                            .child(thumbnail)
+                            .children(handles),
                     )
                     .child(
                         div()

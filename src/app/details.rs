@@ -15,7 +15,10 @@ impl CropScanApp {
             .map(|detail| detail.render.clone());
         let dragging = self.tilt_drag_crop == Some(id)
             || self.zoom_drag_crop == Some(id)
-            || self.selection_pan.is_some_and(|pan| pan.crop_id == id);
+            || self.selection_pan.is_some_and(|pan| pan.crop_id == id)
+            || self
+                .selection_resize
+                .is_some_and(|resize| resize.crop_id == id);
         if dragging && let Some(render) = cached.clone() {
             return self.thumbnails.get(&id).cloned().or(Some(render));
         }

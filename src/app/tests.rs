@@ -176,3 +176,36 @@ fn shift_snapping_uses_nearby_edges() {
     );
     assert!((moved.x - 0.2).abs() < 1e-6);
 }
+
+#[test]
+fn viewer_resize_maps_handles_through_quarter_turns() {
+    assert_eq!(
+        view_handle_in_page(CropHandle::TopLeft, 0),
+        CropHandle::TopLeft
+    );
+    assert_eq!(view_handle_in_page(CropHandle::Top, 1), CropHandle::Left);
+    assert_eq!(view_handle_in_page(CropHandle::Right, 1), CropHandle::Top);
+    assert_eq!(
+        view_handle_in_page(CropHandle::TopLeft, 1),
+        CropHandle::BottomLeft
+    );
+    assert_eq!(
+        view_handle_in_page(CropHandle::TopLeft, 2),
+        CropHandle::BottomRight
+    );
+    assert_eq!(
+        view_handle_in_page(CropHandle::TopLeft, 3),
+        CropHandle::TopRight
+    );
+}
+
+#[test]
+fn viewer_resize_delta_follows_the_viewer_rotation() {
+    let delta = selection_resize_delta(1, 0.1, -0.2, 0.5, 0.25);
+    assert!((delta.x + 0.1).abs() < 1e-6);
+    assert!((delta.y + 0.025).abs() < 1e-6);
+
+    let delta = selection_resize_delta(2, 0.1, -0.2, 0.5, 0.25);
+    assert!((delta.x + 0.05).abs() < 1e-6);
+    assert!((delta.y - 0.05).abs() < 1e-6);
+}

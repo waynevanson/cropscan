@@ -92,6 +92,24 @@ impl Render for CropScanApp {
                     )
                     .into_any_element(),
             )
+        } else if let Some(resize) = self.selection_resize {
+            Some(
+                div()
+                    .id("selection-resize-overlay")
+                    .absolute()
+                    .inset_0()
+                    .cursor(resize.handle.cursor())
+                    .on_mouse_move(cx.listener(Self::on_selection_pan_move))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.finish_selection_resize(cx)),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.finish_selection_resize(cx)),
+                    )
+                    .into_any_element(),
+            )
         } else if self.tilt_drag_crop.is_some() {
             Some(
                 div()

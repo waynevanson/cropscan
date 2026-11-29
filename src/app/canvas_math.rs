@@ -242,9 +242,17 @@ pub(super) fn crop_handle_center(bounds: Bounds<Pixels>, handle: CropHandle) -> 
 }
 
 pub(super) fn paint_crop_handles(window: &mut Window, bounds: Bounds<Pixels>, color: Hsla) {
-    let size = px(8.0);
-    let half = px(4.0);
-    for handle in CropHandle::ALL {
+    paint_handles(window, bounds, color, &CropHandle::ALL);
+}
+
+pub(super) fn paint_selection_handles(window: &mut Window, bounds: Bounds<Pixels>, color: Hsla) {
+    paint_handles(window, bounds, color, &CropHandle::ALL);
+}
+
+fn paint_handles(window: &mut Window, bounds: Bounds<Pixels>, color: Hsla, handles: &[CropHandle]) {
+    let size = px(10.0);
+    let half = px(5.0);
+    for &handle in handles {
         let center = crop_handle_center(bounds, handle);
         let handle_bounds = Bounds::new(
             Point::new(center.x - half, center.y - half),
@@ -349,6 +357,50 @@ pub(super) fn selection_pan_delta(
         3 => NormPoint { x: y, y: -x },
         _ => NormPoint { x: -x, y: -y },
     }
+}
+
+pub(super) fn selection_resize_delta(
+    quarter_turns: u8,
+    fraction_x: f32,
+    fraction_y: f32,
+    selection_width: f32,
+    selection_height: f32,
+) -> NormPoint {
+    let turns = quarter_turns % 4;
+    // Odd quarter turns swap the viewer's width and height relative to the
+    // page-space selection.
+    let (view_width, view_height) = if turns % 2 == 0 {
+        (selection_width, selection_height)
+    } else {
+        (selection_height, selection_width)
+    };
+    let x = fraction_x * view_width;
+    let y = fraction_y * view_height;
+    match turns {
+        1 => NormPoint { x: y, y: -x },
+        2 => NormPoint { x: -x, y: -y },
+        3 => NormPoint { x: -y, y: x },
+        _ => NormPoint { x, y },
+    }
+}
+
+/// Maps a corner of the rotated selection viewer back to the corresponding
+/// corner of the page-space selection rectangle.
+pub(super) fn view_handle_in_page(handle: CropHandle, quarter_turns: u8) -> CropHandle {
+    let mut handle = handle;
+    for _ in 0..quarter_turns % 4 {
+        handle = match handle {
+            CropHandle::TopLeft => CropHandle::BottomLeft,
+            CropHandle::Top => CropHandle::Left,
+            CropHandle::TopRight => CropHandle::TopLeft,
+            CropHandle::Right => CropHandle::Top,
+            CropHandle::BottomRight => CropHandle::TopRight,
+            CropHandle::Bottom => CropHandle::Right,
+            CropHandle::BottomLeft => CropHandle::BottomRight,
+            CropHandle::Left => CropHandle::Bottom,
+        };
+    }
+    handle
 }
 
 pub(super) fn nearest_snap(value: f32, targets: &[f32], threshold: f32) -> Option<f32> {
