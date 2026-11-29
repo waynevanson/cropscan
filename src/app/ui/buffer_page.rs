@@ -7,11 +7,9 @@ impl CropScanApp {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Div {
-        let Some(buffer) = self.buffers.get(index) else {
+        if self.buffers.get(index).is_none() {
             return div();
-        };
-        let buffer_name = buffer.name.clone();
-        let count = self.buffer_crop_count(index);
+        }
 
         let tiles = self
             .crops
@@ -95,51 +93,6 @@ impl CropScanApp {
             .flex()
             .flex_col()
             .bg(theme.page_bg)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .px_4()
-                    .py_3()
-                    .bg(theme.panel_bg)
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .text_color(theme.text)
-                    .child(
-                        action_button("← Back", true, theme)
-                            .id("close-buffer-page")
-                            .on_click(cx.listener(|this, _, _, cx| this.close_buffer_page(cx))),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .w(px(9.0))
-                                    .h(px(9.0))
-                                    .rounded_full()
-                                    .bg(buffer_color(index)),
-                            )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(buffer_name),
-                            ),
-                    )
-                    .child(div().text_xs().text_color(theme.muted).child(format!(
-                        "{} selection{}",
-                        count,
-                        if count == 1 { "" } else { "s" }
-                    )))
-                    .child(div().flex_1())
-                    .child(self.render_save_button(theme, cx)),
-            )
             .child(
                 div().flex_1().min_h_0().p_4().child(
                     div()

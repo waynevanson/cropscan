@@ -140,10 +140,6 @@ impl CropScanApp {
         self.mark_view_change(cx);
     }
 
-    pub(super) fn close_buffer_page(&mut self, cx: &mut Context<Self>) {
-        self.go_back(cx);
-    }
-
     pub(super) fn open_selection_page(&mut self, id: u64, cx: &mut Context<Self>) {
         if !self.crops.iter().any(|crop| crop.id == id) {
             return;

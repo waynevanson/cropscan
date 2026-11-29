@@ -29,7 +29,7 @@ straightening.
 - Groups the project, PDF files, and buffer selections into collapsible,
   independently resizable accordions, with a draggable sidebar divider.
 - Opens the buffer page, which shows all selections as an image-only grid.
-- Navigates between the PDF, buffer, and selection views with back history.
+- Navigates between the PDF and selection views with back history.
 - Opens any selection in a full-page detail view with separate **Zone** and
   **Transformations** sections. The zone's 80%–400% zoom slider changes the
   selection on the PDF live, keeping the rendered image's aspect ratio equal to
