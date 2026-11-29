@@ -24,24 +24,61 @@ impl CropScanApp {
             (size.width.0 > 0 && size.height.0 > 0)
                 .then(|| size.width.0 as f32 / size.height.0 as f32)
         });
-        // While moving or resizing, draw the cached page preview through a
-        // clipped viewport so the surrounding page remains visible. This reuses
-        // one GPU texture instead of re-rendering a thumbnail on every mouse
-        // move.
-        let active_zone_drag = self
-            .selection_pan
-            .map(|pan| pan.crop_id)
-            .or_else(|| self.selection_resize.map(|resize| resize.crop_id));
-        let fast_pan_preview = active_zone_drag
-            .filter(|crop_id| *crop_id == id)
-            .and_then(|_| {
-                let aspect = viewer_aspect?;
-                let render = self.page_render_for(document_id, page)?;
+        let page_render = self.page_render_for(document_id, page);
+        let page_aspect = page_render
+            .as_ref()
+            .and_then(|render| {
                 let size = render.size(0);
-                if size.width.0 <= 0 || size.height.0 <= 0 {
-                    return None;
-                }
-                Some((render, crop.effective_rect(), aspect))
+                (size.width.0 > 0 && size.height.0 > 0)
+                    .then(|| size.width.0 as f32 / size.height.0 as f32)
+            })
+            .or_else(|| {
+                self.documents
+                    .iter()
+                    .find(|document| document.id == document_id)
+                    .and_then(|document| document.page_sizes.get(page))
+                    .and_then(|(width, height)| {
+                        (*width > 0.0 && *height > 0.0).then(|| width / height)
+                    })
+            });
+        // Draw the PDF page behind the selection at all times so the viewer
+        // shows the same surrounding content as the PDF view. The page keeps
+        // its aspect ratio and is centred on the selection, which stays at the
+        // centre of the viewer.
+        let page_context: Option<AnyElement> =
+            page_render.zip(page_aspect).map(|(render, page_aspect)| {
+                let effective = crop.effective_rect();
+                let quarter_turns = transform.quarter_turns;
+                let selection_aspect = viewer_aspect;
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| {
+                        let Some(selection_aspect) = selection_aspect else {
+                            return;
+                        };
+                        let Some(page_bounds) = selection_page_bounds(
+                            bounds,
+                            page_aspect,
+                            effective,
+                            quarter_turns,
+                            selection_aspect,
+                        ) else {
+                            return;
+                        };
+                        let _ = window.paint_image(
+                            bounds,
+                            page_bounds,
+                            Corners::default(),
+                            render.clone(),
+                            0,
+                            false,
+                        );
+                    },
+                )
+                .size_full()
+                .absolute()
+                .inset_0()
+                .into_any_element()
             });
 
         // The selection page shows the same pixels the exporter writes: a fresh
@@ -61,58 +98,23 @@ impl CropScanApp {
                 .child("Rendering the selection at 300 DPI...")
                 .into_any_element(),
         };
+        let active_zone_drag = self
+            .selection_pan
+            .map(|pan| pan.crop_id)
+            .or_else(|| self.selection_resize.map(|resize| resize.crop_id))
+            .is_some_and(|crop_id| crop_id == id);
         let transformed =
             !transform.quarter_turns.is_multiple_of(4) || transform.tilt_degrees.abs() >= 0.01;
-        let thumbnail: AnyElement =
-            if let Some((render, effective, selection_aspect)) = fast_pan_preview {
-                let context = canvas(
-                    |_, _, _| {},
-                    move |bounds, _, window, _| {
-                        if effective.w <= 0.0 || effective.h <= 0.0 {
-                            return;
-                        }
-                        let target = contained_bounds(bounds, selection_aspect);
-                        let full_width = target.size.width.as_f32() / effective.w;
-                        let full_height = target.size.height.as_f32() / effective.h;
-                        let page_bounds = Bounds::new(
-                            Point::new(
-                                target.left() - px(effective.x * full_width),
-                                target.top() - px(effective.y * full_height),
-                            ),
-                            gpui::size(px(full_width), px(full_height)),
-                        );
-                        let _ = window.paint_image(
-                            bounds,
-                            page_bounds,
-                            Corners::default(),
-                            render.clone(),
-                            0,
-                            false,
-                        );
-                    },
-                )
+        let thumbnail: AnyElement = match page_context {
+            Some(context) if active_zone_drag && !transformed => context,
+            Some(context) => div()
+                .relative()
                 .size_full()
-                .absolute()
-                .inset_0()
-                .into_any_element();
-
-                if transformed {
-                    div()
-                        .relative()
-                        .size_full()
-                        .child(context)
-                        .child(detail_image)
-                        .into_any_element()
-                } else {
-                    div()
-                        .relative()
-                        .size_full()
-                        .child(context)
-                        .into_any_element()
-                }
-            } else {
-                detail_image
-            };
+                .child(context)
+                .child(detail_image)
+                .into_any_element(),
+            None => detail_image,
+        };
 
         let zoom_fraction = ((transform.zoom - MIN_ZOOM) / (MAX_ZOOM - MIN_ZOOM)).clamp(0.0, 1.0);
         let tilt_fraction = ((transform.tilt_degrees + 45.0) / 90.0).clamp(0.0, 1.0);

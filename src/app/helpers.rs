@@ -60,6 +60,58 @@ pub(super) fn norm_to_bounds(image_bounds: Bounds<Pixels>, rect: NormRect) -> Bo
     )
 }
 
+/// Places the full PDF page behind the selection viewer. The page keeps the
+/// PDF's aspect ratio, is scaled so the transformed selection fills the largest
+/// box inside `viewer`, and is translated until the selection's centre sits at
+/// the centre of that box.
+pub(super) fn selection_page_bounds(
+    viewer: Bounds<Pixels>,
+    page_aspect: f32,
+    rect: NormRect,
+    quarter_turns: u8,
+    selection_aspect: f32,
+) -> Option<Bounds<Pixels>> {
+    if !page_aspect.is_finite()
+        || page_aspect <= 0.0
+        || !selection_aspect.is_finite()
+        || selection_aspect <= 0.0
+        || rect.w <= 0.0
+        || rect.h <= 0.0
+    {
+        return None;
+    }
+
+    let turns = quarter_turns % 4;
+    // The selection's height in page-height units once quarter turns are
+    // applied. Odd turns swap the selection's width and height on screen.
+    let displayed_height = if turns.is_multiple_of(2) {
+        rect.h
+    } else {
+        rect.w * page_aspect
+    };
+    if displayed_height <= 0.0 {
+        return None;
+    }
+
+    let target = contained_bounds(viewer, selection_aspect);
+    let page_height = target.size.height.as_f32() / displayed_height;
+    let page_width = page_height * page_aspect;
+    if !page_width.is_finite() || !page_height.is_finite() {
+        return None;
+    }
+
+    let center_x = rect.x + rect.w / 2.0;
+    let center_y = rect.y + rect.h / 2.0;
+    let origin = Point::new(
+        target.center().x - px(center_x * page_width),
+        target.center().y - px(center_y * page_height),
+    );
+    Some(Bounds::new(
+        origin,
+        gpui::size(px(page_width), px(page_height)),
+    ))
+}
+
 /// Draws the tilted rectangle produced by the selection's tilt transform. The
 /// rectangle is scaled to fit inside the selection's axis-aligned page bounds,
 /// matching `apply_tilt`.
@@ -84,7 +136,7 @@ pub(super) fn paint_tilt_rect(
     // the tilt with the opposite sign from the page-space overlay.
     let turns = quarter_turns % 4;
     let theta = turns as f32 * std::f32::consts::FRAC_PI_2 - degrees.to_radians();
-    let (base_width, base_height) = if turns % 2 == 0 {
+    let (base_width, base_height) = if turns.is_multiple_of(2) {
         (width, height)
     } else {
         (height, width)

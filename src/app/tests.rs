@@ -178,6 +178,37 @@ fn shift_snapping_uses_nearby_edges() {
 }
 
 #[test]
+fn selection_page_context_keeps_the_page_aspect_and_centres_the_selection() {
+    let viewer = Bounds::new(
+        Point::new(px(0.0), px(0.0)),
+        gpui::size(px(800.0), px(600.0)),
+    );
+    let page_aspect = 0.75;
+    let rect = NormRect {
+        x: 0.2,
+        y: 0.3,
+        w: 0.4,
+        h: 0.2,
+    };
+
+    for turns in 0..4 {
+        let selection_aspect = if turns % 2 == 0 {
+            rect.w * page_aspect / rect.h
+        } else {
+            rect.h / (rect.w * page_aspect)
+        };
+        let page = selection_page_bounds(viewer, page_aspect, rect, turns, selection_aspect)
+            .expect("the page should have bounds");
+
+        assert!((page.size.width.as_f32() / page.size.height.as_f32() - page_aspect).abs() < 1e-4);
+        let center_x = page.left().as_f32() + (rect.x + rect.w / 2.0) * page.size.width.as_f32();
+        let center_y = page.top().as_f32() + (rect.y + rect.h / 2.0) * page.size.height.as_f32();
+        assert!((center_x - viewer.center().x.as_f32()).abs() < 1e-3);
+        assert!((center_y - viewer.center().y.as_f32()).abs() < 1e-3);
+    }
+}
+
+#[test]
 fn viewer_resize_maps_handles_through_quarter_turns() {
     assert_eq!(
         view_handle_in_page(CropHandle::TopLeft, 0),

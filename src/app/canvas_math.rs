@@ -369,7 +369,7 @@ pub(super) fn selection_resize_delta(
     let turns = quarter_turns % 4;
     // Odd quarter turns swap the viewer's width and height relative to the
     // page-space selection.
-    let (view_width, view_height) = if turns % 2 == 0 {
+    let (view_width, view_height) = if turns.is_multiple_of(2) {
         (selection_width, selection_height)
     } else {
         (selection_height, selection_width)
