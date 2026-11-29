@@ -65,8 +65,11 @@ nix develop --no-pure-eval
 ```
 
 The shell provides Rust 1.100.0, `pkg-config`, Wayland/X11/Vulkan runtime
-libraries, `cargo-watch`, and `direnv`. It also puts the dynamic Wayland/Vulkan
+libraries, `bacon`, and `direnv`. It also puts the dynamic Wayland/Vulkan
 libraries on `LD_LIBRARY_PATH`, which GPUI and wgpu load at runtime.
+
+Run `bacon` to continuously check the workspace while iterating, or
+`bacon run -- --release -- <path>` to rebuild and relaunch the app on changes.
 
 ## Run
 

@@ -57,7 +57,7 @@ in
     libxcb
 
     # Useful while developing
-    cargo-watch
+    bacon
     direnv
   ];
 
@@ -71,5 +71,7 @@ in
   enterShell = ''
     echo "CropScan development environment"
     echo "  cargo run --release -- ~/Pictures/p3.pdf"
+    echo "  bacon"
+    echo "  bacon run -- --release -- ~/Pictures/p3.pdf"
   '';
 }
