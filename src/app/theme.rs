@@ -5,7 +5,7 @@ pub(super) struct Theme {
     pub(super) sidebar_bg: Hsla,
     pub(super) panel_bg: Hsla,
     pub(super) page_bg: Hsla,
-    /// Backdrop behind the PDF page and the selection viewer. Kept dark in both
+    /// Backdrop behind the PDF page. Kept dark in both
     /// appearances so document edges and selection content stand out.
     pub(super) viewer_bg: Hsla,
     pub(super) text: Hsla,

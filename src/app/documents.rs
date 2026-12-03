@@ -106,6 +106,7 @@ impl CropScanApp {
             self.document_pages.insert(document_id, 0);
             self.open_selection = None;
             self.open_buffer = None;
+            self.reset_page_view();
             self.view_history.clear();
             self.render_current_page(cx);
         }
@@ -163,9 +164,6 @@ impl CropScanApp {
         self.crops.retain(|crop| crop.document_id != document_id);
         self.thumbnails
             .retain(|crop_id, _| !removed_crops.contains(crop_id));
-        for crop_id in &removed_crops {
-            self.detail_cache.remove(*crop_id);
-        }
 
         if was_current {
             self.current_document_id = self
@@ -191,6 +189,7 @@ impl CropScanApp {
                 self.hover_rotate = None;
                 self.hover_crop = None;
                 self.context_menu = None;
+                self.reset_page_view();
             }
         }
 
@@ -216,6 +215,7 @@ impl CropScanApp {
         self.current_page = self.document_pages.get(&document_id).copied().unwrap_or(0);
         self.open_selection = None;
         self.open_buffer = None;
+        self.reset_page_view();
         self.view_history.clear();
         self.render_current_page(cx);
         self.mark_view_change(cx);
@@ -268,6 +268,7 @@ impl CropScanApp {
         }
         self.current_page = page;
         self.document_pages.insert(document_id, page);
+        self.reset_page_view();
         self.render_current_page(cx);
         self.mark_view_change(cx);
     }

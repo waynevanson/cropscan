@@ -116,10 +116,9 @@ impl CropScanApp {
     pub(super) fn remove_crop(&mut self, id: u64, cx: &mut Context<Self>) {
         self.crops.retain(|crop| crop.id != id);
         self.thumbnails.remove(&id);
-        self.detail_cache.remove(id);
         if self.open_selection == Some(id) {
-            self.detail_placeholder = None;
-            self.go_back(cx);
+            self.open_selection = None;
+            self.reset_page_view();
         }
         self.status = "Removed the selection.".into();
         self.mark_dirty(cx);

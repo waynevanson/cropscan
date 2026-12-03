@@ -77,7 +77,7 @@ impl CropScanApp {
                     .border_color(if viewing { theme.accent } else { theme.border })
                     .cursor_pointer()
                     .hover(move |style| style.border_color(theme.accent))
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_selection_page(id, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.focus_selection(id, cx)))
                     .child(thumbnail)
                     .into_any_element()
             })

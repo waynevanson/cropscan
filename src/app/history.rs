@@ -129,16 +129,11 @@ impl CropScanApp {
         }
 
         self.thumbnails.clear();
-        self.detail_cache.clear();
-        self.detail_placeholder = None;
-        self.detail_loading = None;
-        self.detail_generation += 1;
         self.page_generation += 1;
         self.page_preview = None;
         self.page_loading = false;
         self.page_error = None;
-        self.selection_page_preview = None;
-        self.selection_preview_generation += 1;
+        self.reset_page_view();
 
         self.pending_drag = None;
         self.active_resize = None;
@@ -152,9 +147,6 @@ impl CropScanApp {
         self.tilt_slider_bounds.borrow_mut().take();
         self.zoom_drag_crop = None;
         self.zoom_slider_bounds.borrow_mut().take();
-        self.selection_pan = None;
-        self.selection_resize = None;
-        self.selection_handle_hover = None;
         self.open_selection = None;
         self.open_buffer = None;
         self.view_history.clear();

@@ -19,17 +19,21 @@ impl CropScanApp {
             cx.notify();
         }
 
+        if event.click_count > 1
+            && let Some(crop_id) = self.crop_at(event.position)
+        {
+            self.focus_selection(crop_id, cx);
+            return;
+        }
+
         if let Some(crop_id) = self.crop_rotation_handle_at(event.position) {
-            let Some(bounds) = *self.canvas_bounds.borrow() else {
-                return;
-            };
-            let Some(aspect) = self.current_page_aspect() else {
+            let Some(image) = self.page_image_bounds() else {
                 return;
             };
             let Some(crop) = self.crops.iter().find(|crop| crop.id == crop_id) else {
                 return;
             };
-            let crop_bounds = norm_to_bounds(fit_bounds(bounds, aspect), crop.effective_rect());
+            let crop_bounds = norm_to_bounds(image, crop.effective_rect());
             let center = crop_bounds.center();
             self.active_rotate = Some(CropRotate {
                 crop_id,

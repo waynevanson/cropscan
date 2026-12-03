@@ -102,8 +102,7 @@ impl CropScanApp {
         Ok(())
     }
 
-    /// Fills in the low-resolution crop sources used by the buffer grid. The
-    /// selection page renders its own full-resolution image instead.
+    /// Fills in the low-resolution crop sources used by the buffer grid.
     pub(super) fn install_page_thumb_sources(
         &mut self,
         document_id: u64,
@@ -210,7 +209,16 @@ impl CropScanApp {
         .detach();
     }
 
-    // ---------------------------------------------------------------------
-    // Selection page rendering
-    // ---------------------------------------------------------------------
+    /// Keeps the preview render in step with the display scale factor so moving
+    /// the window to a HiDPI screen re-renders the page at device resolution.
+    pub(super) fn sync_preview_scale(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let scale = preview_scale_for(window);
+        if (self.preview_scale - scale).abs() < 0.01 {
+            return;
+        }
+        self.preview_scale = scale;
+        if self.active_document().is_some() {
+            self.render_current_page(cx);
+        }
+    }
 }

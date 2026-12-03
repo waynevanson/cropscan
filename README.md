@@ -24,8 +24,8 @@ straightening.
 - Allows selections to overlap. The innermost selection receives hover, resize,
   and right-click input, and hovering highlights the selection that will be
   targeted.
-- Opens a right-click menu on any selection with actions to delete it or open
-  its detail view.
+- Opens a right-click menu on any selection with actions to delete it or focus
+  it in the PDF view.
 - Holding Shift snaps a selection edge to nearby page or selection edges while
   cropping, resizing, or moving.
 - Collects every crop in one **buffer**, ordered by PDF and page.
@@ -33,21 +33,20 @@ straightening.
   independently resizable accordions, with a draggable sidebar divider.
 - Opens the buffer page, which shows all selections as an image-only grid. A
   filter button cycles between all PDFs, the current PDF, and the current page.
-- Navigates between the PDF and selection views with back history.
-- Opens any selection in a full-page detail view with separate **Zone** and
-  **Transformations** sections. The zone's 80%–400% zoom slider changes the
-  selection on the PDF live, keeping the rendered image's aspect ratio equal to
-  the selection. Transformations provide -90/+90 output rotation and a -180 to
-  +180 degree selection angle. Drag the image itself to move the selection zone
-  across the PDF. The surrounding page stays visible behind the selection, with
-  the view centred on the selection's centre. Dragging a resize handle past the
-  viewer pins that edge to the page boundary, so a selection can still reach the
-  page edge when the surrounding context is larger than the viewer. The detail
-  view re-renders the zone from the PDF at the same 300 DPI used for export, so
-  what you see is what gets written out.
+- Navigates between the PDF and buffer views with back history.
+- Zooms the full-page PDF view in and out with the header buttons, Ctrl+scroll,
+  or a trackpad pinch. Scroll to pan while zoomed.
+- Focuses a selection without leaving the PDF view: double-click it, click its
+  buffer thumbnail, or use **Navigate to selection** in its right-click menu.
+  The page zooms to the selection with 20% of the selection's size visible as a
+  margin on every side. A focused selection also shows compact **Zone** and
+  **Transformations** controls below the page. The zone's 80%–400% zoom slider
+  changes the selection on the PDF live, keeping the rendered image's aspect
+  ratio equal to the selection. Transformations provide -90/+90 output rotation
+  and a -180 to +180 degree selection angle.
 - Shows live thumbnails of the transformed crops in the buffer, including
   selections restored from a saved project. The thumbnail for the selection
-  currently open in the detail view is outlined.
+  currently focused in the PDF view is outlined.
 - Renders page previews at the window's scale factor, so HiDPI displays show a
   crisp page instead of a stretched bitmap.
 - Saves every selection as a high-resolution PNG in one output directory.
@@ -126,15 +125,17 @@ document id, so importing several files with the same name is safe.
    buffer. Drag inside a crop to move it, drag its square handles to resize it,
    or drag its round rotation handle or just outside a corner to rotate it.
    Releasing over the background around the page finishes the crop, resize, or
-   rotation. Right-click a selection to delete it or open its detail view. Hold
-   Shift near another edge to snap to it, or while rotating to snap to 15-degree
-   steps.
+   rotation. Right-click a selection to delete it or focus it in the PDF view.
+   Hold Shift near another edge to snap to it, or while rotating to snap to
+   15-degree steps. Double-click a selection to focus and zoom to it.
 3. Use the **Buffer selections** accordion to browse selection thumbnails.
-4. Press **Open** to see the buffer image grid, then click any selection to open
-   the full-page detail view and adjust its zone, output rotation, and angle.
-   Drag the image to move the selection zone, or drag its corner and edge
-   handles to resize it. Selection thumbnails in the sidebar open the same view.
-5. Choose an output directory (defaults to `~/Pictures/CropScan`), then press
+4. Press **Open** to see the buffer image grid, then click any selection to
+   focus it in the PDF view and adjust its zone, output rotation, and angle.
+   Drag the selection to move it, or drag its corner and edge handles to resize
+   it. Selection thumbnails in the sidebar focus the same selection.
+5. Zoom the PDF page with the `-`, percentage, and `+` buttons in the header,
+   Ctrl+scroll, or a trackpad pinch. Click the percentage to fit the whole page.
+6. Choose an output directory (defaults to `~/Pictures/CropScan`), then press
    **Save images**.
 
 Keyboard shortcuts:

@@ -2,12 +2,6 @@ use super::*;
 
 impl CropScanApp {
     pub(super) fn render_main(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        if let Some(id) = self
-            .open_selection
-            .filter(|id| self.crops.iter().any(|crop| crop.id == *id))
-        {
-            return self.render_selection_page(id, theme, cx);
-        }
         if let Some(index) = self.open_buffer.filter(|index| *index < self.buffers.len()) {
             return self.render_buffer_page(index, theme, cx);
         }
@@ -20,6 +14,11 @@ impl CropScanApp {
             .unwrap_or_else(|| "PDF".to_string());
 
         let save = self.render_save_button(theme, cx);
+        let zoom_controls = self.render_zoom_controls(theme, cx);
+        let selection_controls = self
+            .open_selection
+            .filter(|id| self.crops.iter().any(|crop| crop.id == *id))
+            .map(|id| self.render_selection_controls(id, theme, cx));
         let back = (!self.view_history.is_empty()).then(|| {
             action_button("← Back", true, theme)
                 .id("main-view-back")
@@ -55,9 +54,13 @@ impl CropScanApp {
                             .child(document_name),
                     )
                     .child(div().flex_1())
-                    .child(div().text_xs().text_color(theme.muted).child(
-                        "Drag to crop, drag handles to resize, drag inside to move. Shift snaps to edges.",
-                    ))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted)
+                            .child("Drag to crop. Shift snaps. Ctrl+scroll zooms."),
+                    )
+                    .child(zoom_controls)
                     .child(save),
             )
             .child(
@@ -66,6 +69,42 @@ impl CropScanApp {
                     .min_h_0()
                     .bg(theme.viewer_bg)
                     .child(self.render_viewer(theme, cx)),
+            )
+            .children(selection_controls)
+    }
+
+    pub(super) fn render_zoom_controls(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let zoom = self.page_display_zoom();
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(
+                action_button("-", zoom > 1.001, theme)
+                    .id("page-zoom-out")
+                    .when(zoom > 1.001, |button| {
+                        button.on_click(cx.listener(|this, _, _, cx| {
+                            this.zoom_page_out();
+                            cx.notify();
+                        }))
+                    }),
+            )
+            .child(
+                action_button(format!("{:.0}%", zoom * 100.0), true, theme)
+                    .id("page-zoom-reset")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.reset_page_view();
+                        this.status = "Fitted the whole page.".into();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                action_button("+", true, theme)
+                    .id("page-zoom-in")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.zoom_page_in();
+                        cx.notify();
+                    })),
             )
     }
 

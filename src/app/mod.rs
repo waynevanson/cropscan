@@ -1,6 +1,6 @@
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -11,9 +11,9 @@ use anyhow::{Context as _, Result, bail};
 use gpui::{
     AnyElement, BorderStyle, Bounds, ClickEvent, Context, Corners, CursorStyle, Decorations, Div,
     FontWeight, Hsla, ImageSource, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ObjectFit, PathBuilder, PathPromptOptions, Pixels, Point, Render, RenderImage, ResizeEdge,
-    SharedString, Stateful, Subscription, Task, Window, WindowAppearance, WindowBounds, canvas,
-    div, fill, img, outline, prelude::*, px, rgb,
+    ObjectFit, PathBuilder, PathPromptOptions, PinchEvent, Pixels, Point, Render, RenderImage,
+    ResizeEdge, ScrollEvent, SharedString, Stateful, Subscription, Task, Window, WindowAppearance,
+    WindowBounds, canvas, div, fill, img, outline, prelude::*, px, rgb,
 };
 use image::RgbaImage;
 use smallvec::smallvec;
@@ -27,12 +27,10 @@ use crate::project::{self, ProjectDocumentSnapshot, ProjectSelection, ProjectSna
 use crate::window_state;
 
 /// Page previews are rendered at this many pixels per PDF point, multiplied by
-mod cache;
 mod canvas_edit;
 mod canvas_input;
 mod canvas_math;
 mod constants;
-mod details;
 mod documents;
 mod helpers;
 mod history;
@@ -42,15 +40,14 @@ mod navigation;
 mod pages;
 mod projects;
 mod save;
-mod selection_view;
 mod theme;
 mod transform;
 mod ui;
+mod view;
 
 #[cfg(test)]
 mod tests;
 
-use cache::DetailCache;
 use canvas_math::*;
 use constants::*;
 use helpers::*;
@@ -70,27 +67,6 @@ struct PagePreview {
     bitmap: RgbaImage,
 }
 
-/// A page bitmap kept around while the selection viewer is open, so zone
-/// changes can produce live previews even when the PDF is on another page.
-struct SelectionPagePreview {
-    document_id: u64,
-    page: usize,
-    render: Arc<RenderImage>,
-    bitmap: RgbaImage,
-}
-
-/// A high-resolution selection preview rendered straight from the PDF, so the
-/// selection page shows the same pixels the exporter writes.
-struct DetailImage {
-    crop_id: u64,
-    /// Untransformed page pixels at `SAVE_SCALE`, including the zoom-out context.
-    base: Arc<RgbaImage>,
-    /// The selection's pixel dimensions inside `base`, before quarter turns.
-    selection_width: u32,
-    selection_height: u32,
-    /// `base` with the selection transformation applied.
-    render: Arc<RenderImage>,
-}
 #[derive(Clone, Copy)]
 struct DragSelection {
     start: NormPoint,
@@ -167,10 +143,13 @@ struct CropRotate {
     original_degrees: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct ViewState {
     buffer: Option<usize>,
     selection: Option<u64>,
+    document_id: Option<u64>,
+    page: usize,
+    page_view: Option<NormRect>,
 }
 
 /// Which selections the buffer page shows.
@@ -238,27 +217,6 @@ struct CanvasContextMenu {
     position: Point<Pixels>,
 }
 
-#[derive(Clone, Copy, Debug)]
-struct SelectionPanDrag {
-    crop_id: u64,
-    start: Point<Pixels>,
-    base: NormRect,
-    effective: NormRect,
-    image_aspect: f32,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct SelectionResize {
-    crop_id: u64,
-    handle: CropHandle,
-    page_handle: CropHandle,
-    start: Point<Pixels>,
-    effective: NormRect,
-    image_aspect: f32,
-    quarter_turns: u8,
-    rotation: f32,
-}
-
 #[derive(Clone)]
 struct SaveJob {
     crop_id: u64,
@@ -306,21 +264,13 @@ pub struct CropScanApp {
     /// Pixels per PDF point used for page previews, derived from the window
     /// scale factor so HiDPI displays are not fed an upscaled bitmap.
     preview_scale: f32,
-    selection_page_preview: Option<SelectionPagePreview>,
-    selection_preview_generation: u64,
+    /// The part of the page shown in the PDF viewer. `None` fits the whole page.
+    page_view: Option<NormRect>,
 
     buffers: Vec<BufferSection>,
     crops: Vec<Crop>,
     /// Low-resolution renders for the buffer grid.
     thumbnails: HashMap<u64, Arc<RenderImage>>,
-    /// Recently viewed 300 DPI renders, keyed by selection id.
-    detail_cache: DetailCache,
-    /// The full-resolution image currently shown in the selection view. While a
-    /// different selection renders, this stays on screen instead of its blurry
-    /// thumbnail.
-    detail_placeholder: Option<Arc<RenderImage>>,
-    detail_loading: Option<u64>,
-    detail_generation: u64,
     next_crop_id: u64,
 
     pending_drag: Option<DragSelection>,
@@ -336,10 +286,7 @@ pub struct CropScanApp {
     tilt_drag_crop: Option<u64>,
     zoom_slider_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     zoom_drag_crop: Option<u64>,
-    selection_viewer_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
-    selection_pan: Option<SelectionPanDrag>,
-    selection_resize: Option<SelectionResize>,
-    selection_handle_hover: Option<CropHandle>,
+    /// The selection the user last focused (for example from the buffer).
     open_selection: Option<u64>,
     open_buffer: Option<usize>,
     buffer_scope: BufferScope,

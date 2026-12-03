@@ -2,9 +2,7 @@ use super::*;
 
 impl CropScanApp {
     pub(super) fn crop_at(&self, position: Point<Pixels>) -> Option<u64> {
-        let bounds = (*self.canvas_bounds.borrow())?;
-        let aspect = self.current_page_aspect()?;
-        let image = fit_bounds(bounds, aspect);
+        let image = self.page_image_bounds()?;
         let document_id = self.current_document_id?;
 
         innermost_rotated_crop_id(
@@ -24,9 +22,7 @@ impl CropScanApp {
     }
 
     pub(super) fn crop_handle_at(&self, position: Point<Pixels>) -> Option<(u64, CropHandle)> {
-        let bounds = (*self.canvas_bounds.borrow())?;
-        let aspect = self.current_page_aspect()?;
-        let image = fit_bounds(bounds, aspect);
+        let image = self.page_image_bounds()?;
         let document_id = self.current_document_id?;
         let x = position.x.as_f32();
         let y = position.y.as_f32();
@@ -86,9 +82,7 @@ impl CropScanApp {
     }
 
     pub(super) fn crop_rotation_handle_at(&self, position: Point<Pixels>) -> Option<u64> {
-        let bounds = (*self.canvas_bounds.borrow())?;
-        let aspect = self.current_page_aspect()?;
-        let image = fit_bounds(bounds, aspect);
+        let image = self.page_image_bounds()?;
         let document_id = self.current_document_id?;
         const HIT_RADIUS: f32 = 12.0;
         let mut best: Option<(u64, f32)> = None;
@@ -128,13 +122,9 @@ impl CropScanApp {
         let Some(document_id) = self.current_document_id else {
             return (xs, ys);
         };
-        let Some(bounds) = *self.canvas_bounds.borrow() else {
+        let Some(image) = self.page_image_bounds() else {
             return (xs, ys);
         };
-        let Some(aspect) = self.current_page_aspect() else {
-            return (xs, ys);
-        };
-        let image = fit_bounds(bounds, aspect);
 
         for crop in &self.crops {
             if crop.document_id != document_id
@@ -157,13 +147,9 @@ impl CropScanApp {
     }
 
     pub(super) fn snap_thresholds(&self) -> (f32, f32) {
-        let Some(bounds) = *self.canvas_bounds.borrow() else {
+        let Some(image) = self.page_image_bounds() else {
             return (0.0, 0.0);
         };
-        let Some(aspect) = self.current_page_aspect() else {
-            return (0.0, 0.0);
-        };
-        let image = fit_bounds(bounds, aspect);
         (
             8.0 / image.size.width.as_f32().max(1.0),
             8.0 / image.size.height.as_f32().max(1.0),
@@ -171,13 +157,8 @@ impl CropScanApp {
     }
 
     pub(super) fn pointer_outside_page(&self, position: Point<Pixels>) -> bool {
-        let Some(bounds) = *self.canvas_bounds.borrow() else {
-            return true;
-        };
-        let Some(aspect) = self.current_page_aspect() else {
-            return true;
-        };
-        !fit_bounds(bounds, aspect).contains(&position)
+        self.page_image_bounds()
+            .is_none_or(|image| !image.contains(&position))
     }
 
     pub(super) fn minimum_crop_fraction(&self) -> (f32, f32) {
@@ -210,9 +191,7 @@ impl CropScanApp {
     }
 
     pub(super) fn normalised_raw(&self, position: Point<Pixels>) -> Option<NormPoint> {
-        let bounds = (*self.canvas_bounds.borrow())?;
-        let aspect = self.current_page_aspect()?;
-        let image = fit_bounds(bounds, aspect);
+        let image = self.page_image_bounds()?;
         Some(NormPoint {
             x: (position.x - image.left()) / image.size.width,
             y: (position.y - image.top()) / image.size.height,
@@ -220,9 +199,7 @@ impl CropScanApp {
     }
 
     pub(super) fn normalised_at(&self, position: Point<Pixels>, clamp: bool) -> Option<NormPoint> {
-        let bounds = (*self.canvas_bounds.borrow())?;
-        let aspect = self.current_page_aspect()?;
-        let image = fit_bounds(bounds, aspect);
+        let image = self.page_image_bounds()?;
         if !clamp && !image.contains(&position) {
             return None;
         }
@@ -257,23 +234,6 @@ impl CropScanApp {
             .map(|preview| preview.bitmap.width() as f32 / preview.bitmap.height().max(1) as f32)
     }
 
-    pub(super) fn page_render_for(
-        &self,
-        document_id: u64,
-        page: usize,
-    ) -> Option<Arc<RenderImage>> {
-        if self.current_document_id == Some(document_id) && self.current_page == page {
-            return self
-                .page_preview
-                .as_ref()
-                .map(|preview| preview.render.clone());
-        }
-        self.selection_page_preview
-            .as_ref()
-            .filter(|preview| preview.document_id == document_id && preview.page == page)
-            .map(|preview| preview.render.clone())
-    }
-
     pub(super) fn make_thumbnail_source(
         &self,
         document_id: u64,
@@ -285,13 +245,7 @@ impl CropScanApp {
             self.page_preview.as_ref().map(|preview| &preview.bitmap)
         } else {
             None
-        }
-        .or_else(|| {
-            self.selection_page_preview
-                .as_ref()
-                .filter(|preview| preview.document_id == document_id && preview.page == page)
-                .map(|preview| &preview.bitmap)
-        })?;
+        }?;
         thumbnail_source_from_image(image, rect, rotation_degrees)
     }
 
@@ -301,14 +255,6 @@ impl CropScanApp {
             .find(|document| document.id == document_id)
             .and_then(|document| document.page_sizes.get(page))
             .and_then(|(width, height)| (*width > 0.0 && *height > 0.0).then_some(width / height))
-            .or_else(|| {
-                self.selection_page_preview
-                    .as_ref()
-                    .filter(|preview| preview.document_id == document_id && preview.page == page)
-                    .map(|preview| {
-                        preview.bitmap.width() as f32 / preview.bitmap.height().max(1) as f32
-                    })
-            })
     }
 }
 
@@ -452,10 +398,6 @@ pub(super) fn paint_crop_handles(
 ) {
     paint_handles(window, bounds, degrees, color, &CropHandle::ALL);
     paint_rotation_handle(window, bounds, degrees, color);
-}
-
-pub(super) fn paint_selection_handles(window: &mut Window, bounds: Bounds<Pixels>, color: Hsla) {
-    paint_handles(window, bounds, 0.0, color, &CropHandle::ALL);
 }
 
 fn paint_handles(
@@ -712,115 +654,6 @@ pub(super) fn moved_rect(original: NormRect, delta: NormPoint) -> NormRect {
     }
 }
 
-pub(super) fn selection_pan_delta(
-    quarter_turns: u8,
-    fraction_x: f32,
-    fraction_y: f32,
-    selection_width: f32,
-    selection_height: f32,
-) -> NormPoint {
-    let x = fraction_x * selection_width;
-    let y = fraction_y * selection_height;
-    match quarter_turns % 4 {
-        1 => NormPoint { x: -y, y: x },
-        2 => NormPoint { x, y },
-        3 => NormPoint { x: y, y: -x },
-        _ => NormPoint { x: -x, y: -y },
-    }
-}
-
-pub(super) fn selection_resize_delta(
-    quarter_turns: u8,
-    fraction_x: f32,
-    fraction_y: f32,
-    selection_width: f32,
-    selection_height: f32,
-) -> NormPoint {
-    let turns = quarter_turns % 4;
-    // Odd quarter turns swap the viewer's width and height relative to the
-    // page-space selection.
-    let (view_width, view_height) = if turns.is_multiple_of(2) {
-        (selection_width, selection_height)
-    } else {
-        (selection_height, selection_width)
-    };
-    let x = fraction_x * view_width;
-    let y = fraction_y * view_height;
-    match turns {
-        1 => NormPoint { x: y, y: -x },
-        2 => NormPoint { x: -x, y: -y },
-        3 => NormPoint { x: -y, y: x },
-        _ => NormPoint { x, y },
-    }
-}
-
-/// When a resize drag leaves the viewer, the image is already zoomed in far
-/// enough that the page edge may be off-screen. Treat the drag as reaching the
-/// page edge in that direction so the selection can still be taken all the way
-/// to the edge of the image.
-pub(super) fn pinned_to_page_edge(
-    rect: NormRect,
-    view_handle: CropHandle,
-    quarter_turns: u8,
-    viewer: Bounds<Pixels>,
-    position: Point<Pixels>,
-) -> NormRect {
-    let mut x0 = rect.x;
-    let mut y0 = rect.y;
-    let mut x1 = rect.x + rect.w;
-    let mut y1 = rect.y + rect.h;
-
-    let pin_view_side =
-        |side: CropHandle, x0: &mut f32, y0: &mut f32, x1: &mut f32, y1: &mut f32| {
-            match view_handle_in_page(side, quarter_turns) {
-                CropHandle::Left => *x0 = 0.0,
-                CropHandle::Right => *x1 = 1.0,
-                CropHandle::Top => *y0 = 0.0,
-                CropHandle::Bottom => *y1 = 1.0,
-                _ => {}
-            }
-        };
-
-    if view_handle.moves_left() && position.x < viewer.left() {
-        pin_view_side(CropHandle::Left, &mut x0, &mut y0, &mut x1, &mut y1);
-    }
-    if view_handle.moves_right() && position.x > viewer.right() {
-        pin_view_side(CropHandle::Right, &mut x0, &mut y0, &mut x1, &mut y1);
-    }
-    if view_handle.moves_top() && position.y < viewer.top() {
-        pin_view_side(CropHandle::Top, &mut x0, &mut y0, &mut x1, &mut y1);
-    }
-    if view_handle.moves_bottom() && position.y > viewer.bottom() {
-        pin_view_side(CropHandle::Bottom, &mut x0, &mut y0, &mut x1, &mut y1);
-    }
-
-    NormRect {
-        x: x0,
-        y: y0,
-        w: (x1 - x0).max(0.0),
-        h: (y1 - y0).max(0.0),
-    }
-}
-
-/// Maps a corner of the rotated selection viewer back to the corresponding
-/// corner of the page-space selection rectangle.
-pub(super) fn view_handle_in_page(handle: CropHandle, quarter_turns: u8) -> CropHandle {
-    let mut handle = handle;
-    for _ in 0..quarter_turns % 4 {
-        handle = match handle {
-            CropHandle::TopLeft => CropHandle::BottomLeft,
-            CropHandle::Top => CropHandle::Left,
-            CropHandle::TopRight => CropHandle::TopLeft,
-            CropHandle::Right => CropHandle::Top,
-            CropHandle::BottomRight => CropHandle::TopRight,
-            CropHandle::Bottom => CropHandle::Right,
-            CropHandle::BottomLeft => CropHandle::BottomRight,
-            CropHandle::Left => CropHandle::Bottom,
-        };
-    }
-    handle
-}
-
 pub(super) fn nearest_snap(value: f32, targets: &[f32], threshold: f32) -> Option<f32> {
     let mut best: Option<(f32, f32)> = None;
     for target in targets {
@@ -929,25 +762,4 @@ pub(super) fn normalise_degrees(degrees: f32) -> f32 {
         degrees += 360.0;
     }
     (degrees * 10.0).round() / 10.0
-}
-
-pub(super) fn local_delta_to_page(
-    local_delta: NormPoint,
-    rotation_degrees: f32,
-    page_aspect: f32,
-) -> NormPoint {
-    let aspect = if page_aspect.is_finite() && page_aspect > 0.0 {
-        page_aspect
-    } else {
-        1.0
-    };
-    let theta = rotation_degrees.to_radians();
-    let cos = theta.cos();
-    let sin = theta.sin();
-    let lx = local_delta.x;
-    let ly = local_delta.y / aspect;
-    NormPoint {
-        x: lx * cos - ly * sin,
-        y: (lx * sin + ly * cos) * aspect,
-    }
 }

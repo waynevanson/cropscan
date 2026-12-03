@@ -1,42 +1,13 @@
 use super::*;
 
 impl CropScanApp {
-    pub(super) fn reveal_crop_page(
-        &mut self,
-        document_id: u64,
-        page: usize,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(document) = self
-            .documents
-            .iter()
-            .find(|document| document.id == document_id)
-        else {
-            return;
-        };
-        if page >= document.page_sizes.len() {
-            return;
-        }
-
-        let changed = self.current_document_id != Some(document_id) || self.current_page != page;
-        if self.open_selection.is_some() || self.open_buffer.is_some() {
-            self.push_current_view();
-        }
-        self.remember_current_page();
-        self.current_document_id = Some(document_id);
-        self.current_page = page;
-        self.document_pages.insert(document_id, page);
-        self.open_selection = None;
-        self.open_buffer = None;
-        if changed || self.page_preview.is_none() {
-            self.render_current_page(cx);
-        }
-        self.mark_view_change(cx);
-    }
     pub(super) fn current_view_state(&self) -> ViewState {
         ViewState {
             buffer: self.open_buffer,
             selection: self.open_selection,
+            document_id: self.current_document_id,
+            page: self.current_page,
+            page_view: self.page_view,
         }
     }
 
@@ -46,6 +17,7 @@ impl CropScanApp {
             .is_some_and(|id| !self.crops.iter().any(|crop| crop.id == id))
         {
             self.open_selection = None;
+            self.reset_page_view();
         }
         if self
             .open_buffer
@@ -74,6 +46,15 @@ impl CropScanApp {
         {
             return false;
         }
+        if let Some(document_id) = view.document_id
+            && let Some(document) = self
+                .documents
+                .iter()
+                .find(|document| document.id == document_id)
+            && view.page >= document.page_sizes.len()
+        {
+            return false;
+        }
         true
     }
 
@@ -86,28 +67,46 @@ impl CropScanApp {
             }
         }
 
-        let view = restored.unwrap_or(ViewState {
-            buffer: None,
-            selection: None,
-        });
-        self.remember_visible_detail();
-        self.open_buffer = view.buffer;
-        self.open_selection = view.selection;
+        let previous_page = (self.current_document_id, self.current_page);
+        if let Some(view) = restored {
+            if let Some(document_id) = view.document_id
+                && let Some(document) = self
+                    .documents
+                    .iter()
+                    .find(|document| document.id == document_id)
+            {
+                self.current_document_id = Some(document_id);
+                self.current_page = view.page.min(document.page_sizes.len().saturating_sub(1));
+                self.document_pages.insert(document_id, self.current_page);
+            }
+            self.open_buffer = view.buffer;
+            self.open_selection = view.selection;
+            self.page_view = view.page_view;
+        } else {
+            self.open_buffer = None;
+            self.open_selection = None;
+            self.reset_page_view();
+        }
+
         self.tilt_drag_crop = None;
         self.tilt_slider_bounds.borrow_mut().take();
         self.zoom_drag_crop = None;
         self.zoom_slider_bounds.borrow_mut().take();
-        self.selection_pan = None;
-        self.selection_resize = None;
-        self.selection_handle_hover = None;
-        if let Some(id) = self.open_selection {
-            self.ensure_selection_page_preview(id, cx);
-            self.request_detail_image(id, cx);
+        self.pending_drag = None;
+        self.active_resize = None;
+        self.active_move = None;
+        self.active_rotate = None;
+        self.hover_handle = None;
+        self.hover_rotate = None;
+        self.hover_crop = None;
+        self.context_menu = None;
+
+        let page_changed = previous_page != (self.current_document_id, self.current_page);
+        if self.open_buffer.is_none() && (page_changed || self.page_preview.is_none()) {
+            self.render_current_page(cx);
         } else {
-            self.selection_page_preview = None;
-            self.selection_preview_generation += 1;
+            cx.notify();
         }
-        cx.notify();
     }
 
     pub(super) fn open_buffer_page(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -117,15 +116,13 @@ impl CropScanApp {
         let target = ViewState {
             buffer: Some(index),
             selection: None,
+            ..self.current_view_state()
         };
         if self.current_view_state() != target {
             self.push_current_view();
         }
         self.open_buffer = Some(index);
         self.open_selection = None;
-        self.detail_placeholder = None;
-        self.selection_page_preview = None;
-        self.selection_preview_generation += 1;
         self.pending_drag = None;
         self.active_resize = None;
         self.active_move = None;
@@ -142,35 +139,60 @@ impl CropScanApp {
         self.mark_view_change(cx);
     }
 
-    pub(super) fn open_selection_page(&mut self, id: u64, cx: &mut Context<Self>) {
-        if !self.crops.iter().any(|crop| crop.id == id) {
+    /// Focuses a selection by returning to its PDF page and zooming the page
+    /// viewer so the selection and a 20% margin around it stay visible.
+    pub(super) fn focus_selection(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(crop) = self.crops.iter().find(|crop| crop.id == id) else {
             return;
-        }
-        self.remember_visible_detail();
+        };
+        let document_id = crop.document_id;
+        let page = crop.page;
+        let page_aspect = self.page_aspect_for(document_id, page).unwrap_or(1.0);
+        let view = focus_view_for_selection(
+            crop.effective_rect(),
+            crop.transform.tilt_degrees,
+            page_aspect,
+        );
+
         let target = ViewState {
-            buffer: Some(0),
+            buffer: None,
             selection: Some(id),
+            document_id: Some(document_id),
+            page,
+            page_view: Some(view),
         };
         if self.current_view_state() != target {
             self.push_current_view();
         }
-        self.open_buffer = Some(0);
+
+        self.remember_current_page();
+        let changed = self.current_document_id != Some(document_id) || self.current_page != page;
+        self.current_document_id = Some(document_id);
+        self.current_page = page;
+        self.document_pages.insert(document_id, page);
+        self.open_buffer = None;
         self.open_selection = Some(id);
+        self.set_page_view(view);
         self.tilt_drag_crop = None;
         self.tilt_slider_bounds.borrow_mut().take();
         self.zoom_drag_crop = None;
         self.zoom_slider_bounds.borrow_mut().take();
-        self.selection_pan = None;
-        self.selection_resize = None;
-        self.selection_handle_hover = None;
-        self.status = "Adjust the transformations for this selection.".into();
-        self.ensure_selection_page_preview(id, cx);
-        self.request_detail_image(id, cx);
-        cx.notify();
-    }
+        self.pending_drag = None;
+        self.active_resize = None;
+        self.active_move = None;
+        self.active_rotate = None;
+        self.hover_handle = None;
+        self.hover_rotate = None;
+        self.hover_crop = None;
+        self.context_menu = None;
+        self.status = "Selection focused. Scroll to pan, Ctrl+scroll to zoom.".into();
 
-    pub(super) fn close_selection_page(&mut self, cx: &mut Context<Self>) {
-        self.go_back(cx);
+        if changed || self.page_preview.is_none() {
+            self.render_current_page(cx);
+        } else {
+            cx.notify();
+        }
+        self.mark_view_change(cx);
     }
 
     pub(super) fn buffer_crop_count(&self, index: usize) -> usize {

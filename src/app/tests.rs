@@ -54,21 +54,6 @@ fn resizing_is_clamped_to_the_page_and_minimum_size() {
 }
 
 #[test]
-fn dragging_the_selection_image_moves_the_zone_with_rotation() {
-    let unrotated = selection_pan_delta(0, 0.1, -0.2, 0.5, 0.25);
-    assert!((unrotated.x + 0.05).abs() < 1e-6);
-    assert!((unrotated.y - 0.05).abs() < 1e-6);
-
-    let quarter_turned = selection_pan_delta(1, 0.1, -0.2, 0.5, 0.25);
-    assert!((quarter_turned.x - 0.05).abs() < 1e-6);
-    assert!((quarter_turned.y - 0.05).abs() < 1e-6);
-
-    let half_turned = selection_pan_delta(2, 0.1, -0.2, 0.5, 0.25);
-    assert!((half_turned.x - 0.05).abs() < 1e-6);
-    assert!((half_turned.y + 0.05).abs() < 1e-6);
-}
-
-#[test]
 fn overlapping_selections_pick_the_innermost_one() {
     let outer = NormRect {
         x: 0.1,
@@ -178,70 +163,6 @@ fn shift_snapping_uses_nearby_edges() {
 }
 
 #[test]
-fn selection_page_context_keeps_the_page_aspect_and_centres_the_selection() {
-    let viewer = Bounds::new(
-        Point::new(px(0.0), px(0.0)),
-        gpui::size(px(800.0), px(600.0)),
-    );
-    let page_aspect = 0.75;
-    let rect = NormRect {
-        x: 0.2,
-        y: 0.3,
-        w: 0.4,
-        h: 0.2,
-    };
-
-    for turns in 0..4 {
-        let selection_aspect = if turns % 2 == 0 {
-            rect.w * page_aspect / rect.h
-        } else {
-            rect.h / (rect.w * page_aspect)
-        };
-        let page = selection_page_bounds(viewer, page_aspect, rect, turns, selection_aspect)
-            .expect("the page should have bounds");
-
-        assert!((page.size.width.as_f32() / page.size.height.as_f32() - page_aspect).abs() < 1e-4);
-        let center_x = page.left().as_f32() + (rect.x + rect.w / 2.0) * page.size.width.as_f32();
-        let center_y = page.top().as_f32() + (rect.y + rect.h / 2.0) * page.size.height.as_f32();
-        assert!((center_x - viewer.center().x.as_f32()).abs() < 1e-3);
-        assert!((center_y - viewer.center().y.as_f32()).abs() < 1e-3);
-    }
-}
-
-#[test]
-fn viewer_resize_maps_handles_through_quarter_turns() {
-    assert_eq!(
-        view_handle_in_page(CropHandle::TopLeft, 0),
-        CropHandle::TopLeft
-    );
-    assert_eq!(view_handle_in_page(CropHandle::Top, 1), CropHandle::Left);
-    assert_eq!(view_handle_in_page(CropHandle::Right, 1), CropHandle::Top);
-    assert_eq!(
-        view_handle_in_page(CropHandle::TopLeft, 1),
-        CropHandle::BottomLeft
-    );
-    assert_eq!(
-        view_handle_in_page(CropHandle::TopLeft, 2),
-        CropHandle::BottomRight
-    );
-    assert_eq!(
-        view_handle_in_page(CropHandle::TopLeft, 3),
-        CropHandle::TopRight
-    );
-}
-
-#[test]
-fn viewer_resize_delta_follows_the_viewer_rotation() {
-    let delta = selection_resize_delta(1, 0.1, -0.2, 0.5, 0.25);
-    assert!((delta.x + 0.1).abs() < 1e-6);
-    assert!((delta.y + 0.025).abs() < 1e-6);
-
-    let delta = selection_resize_delta(2, 0.1, -0.2, 0.5, 0.25);
-    assert!((delta.x + 0.05).abs() < 1e-6);
-    assert!((delta.y - 0.05).abs() < 1e-6);
-}
-
-#[test]
 fn rotated_hit_testing_follows_the_selection_angle() {
     let bounds = Bounds::new(
         Point::new(px(0.0), px(0.0)),
@@ -308,80 +229,91 @@ fn rotation_is_available_just_outside_a_corner() {
 }
 
 #[test]
-fn dragging_a_handle_past_the_viewer_reaches_the_page_edge() {
-    let viewer = Bounds::new(
-        Point::new(px(100.0), px(100.0)),
-        gpui::size(px(800.0), px(600.0)),
-    );
+fn focusing_a_selection_leaves_a_twenty_percent_margin() {
     let rect = NormRect {
-        x: 0.2,
-        y: 0.2,
-        w: 0.3,
-        h: 0.4,
+        x: 0.3,
+        y: 0.3,
+        w: 0.2,
+        h: 0.2,
     };
 
-    let pinned = pinned_to_page_edge(
-        rect,
-        CropHandle::TopLeft,
-        0,
-        viewer,
-        Point::new(px(50.0), px(50.0)),
-    );
-    assert!(pinned.x.abs() < 1e-6);
-    assert!(pinned.y.abs() < 1e-6);
-    assert!((pinned.w - 0.5).abs() < 1e-6);
-    assert!((pinned.h - 0.6).abs() < 1e-6);
+    let view = focus_view_for_selection(rect, 0.0, 1.0);
 
-    let pinned = pinned_to_page_edge(
-        rect,
-        CropHandle::BottomRight,
-        0,
-        viewer,
-        Point::new(px(1000.0), px(800.0)),
-    );
-    assert!((pinned.x + pinned.w - 1.0).abs() < 1e-6);
-    assert!((pinned.y + pinned.h - 1.0).abs() < 1e-6);
-    assert!((pinned.x - 0.2).abs() < 1e-6);
-    assert!((pinned.y - 0.2).abs() < 1e-6);
-
-    // A quarter turn maps the viewer's top handle to the page's left edge.
-    let pinned = pinned_to_page_edge(
-        rect,
-        CropHandle::Top,
-        1,
-        viewer,
-        Point::new(px(500.0), px(50.0)),
-    );
-    assert!(pinned.x.abs() < 1e-6);
-    assert!((pinned.w - 0.5).abs() < 1e-6);
-    assert!((pinned.y - 0.2).abs() < 1e-6);
-    assert!((pinned.h - 0.4).abs() < 1e-6);
+    assert!((view.x - 0.26).abs() < 1e-6);
+    assert!((view.y - 0.26).abs() < 1e-6);
+    assert!((view.w - 0.28).abs() < 1e-6);
+    assert!((view.h - 0.28).abs() < 1e-6);
 }
 
 #[test]
-fn pinning_a_quarter_turned_corner_only_moves_the_dragged_axis() {
-    let viewer = Bounds::new(
-        Point::new(px(100.0), px(100.0)),
-        gpui::size(px(800.0), px(600.0)),
-    );
+fn focusing_a_selection_stays_inside_the_page() {
     let rect = NormRect {
-        x: 0.2,
-        y: 0.2,
-        w: 0.3,
-        h: 0.4,
+        x: 0.0,
+        y: 0.0,
+        w: 0.1,
+        h: 0.1,
     };
 
-    // With one quarter turn the viewer's top edge is the page's left edge.
-    // Dragging straight up must not also push the page's right edge.
-    let pinned = pinned_to_page_edge(
-        rect,
-        CropHandle::TopRight,
-        1,
-        viewer,
-        Point::new(px(500.0), px(50.0)),
+    let view = focus_view_for_selection(rect, 0.0, 1.0);
+
+    assert!(view.x.abs() < 1e-6);
+    assert!(view.y.abs() < 1e-6);
+    assert!((view.w - 0.14).abs() < 1e-6);
+    assert!((view.h - 0.14).abs() < 1e-6);
+}
+
+#[test]
+fn a_full_page_view_matches_the_fitted_page() {
+    let canvas = Bounds::new(
+        Point::new(px(0.0), px(0.0)),
+        gpui::size(px(800.0), px(600.0)),
     );
-    assert!(pinned.x.abs() < 1e-6);
-    assert!((pinned.x + pinned.w - 0.5).abs() < 1e-6);
-    assert!((pinned.y - 0.2).abs() < 1e-6);
-    assert!((pinned.h - 0.4).abs() < 1e-6);
+    let page_aspect = 0.75;
+    let full = NormRect {
+        x: 0.0,
+        y: 0.0,
+        w: 1.0,
+        h: 1.0,
+    };
+
+    let view = page_view_bounds(canvas, page_aspect, full);
+    let fitted = fit_bounds(canvas, page_aspect);
+
+    assert!((view.left() - fitted.left()).as_f32().abs() < 1e-4);
+    assert!((view.top() - fitted.top()).as_f32().abs() < 1e-4);
+    assert!((view.size.width - fitted.size.width).as_f32().abs() < 1e-4);
+    assert!((view.size.height - fitted.size.height).as_f32().abs() < 1e-4);
+}
+
+#[test]
+fn zooming_into_a_selection_makes_the_page_larger_on_screen() {
+    let canvas = Bounds::new(
+        Point::new(px(0.0), px(0.0)),
+        gpui::size(px(800.0), px(600.0)),
+    );
+    let page_aspect = 0.75;
+    let full = page_view_bounds(
+        canvas,
+        page_aspect,
+        NormRect {
+            x: 0.0,
+            y: 0.0,
+            w: 1.0,
+            h: 1.0,
+        },
+    );
+    let focused = focus_view_for_selection(
+        NormRect {
+            x: 0.3,
+            y: 0.3,
+            w: 0.2,
+            h: 0.2,
+        },
+        0.0,
+        page_aspect,
+    );
+    let focused = page_view_bounds(canvas, page_aspect, focused);
+
+    assert!(focused.size.height > full.size.height);
+    assert!(focused.size.width > full.size.width);
 }

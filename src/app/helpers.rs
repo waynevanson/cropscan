@@ -50,18 +50,81 @@ pub(super) fn fit_bounds(bounds: Bounds<Pixels>, aspect: f32) -> Bounds<Pixels> 
     Bounds::centered_at(bounds.center(), gpui::size(px(width), px(height)))
 }
 
-pub(super) fn contained_bounds(bounds: Bounds<Pixels>, aspect: f32) -> Bounds<Pixels> {
-    let available_width = bounds.size.width.as_f32().max(1.0);
-    let available_height = bounds.size.height.as_f32().max(1.0);
-    let available_aspect = available_width / available_height;
+/// How much of the selection's own size stays visible around it when the
+/// viewer zooms to a selection. `0.2` means 20% on each side.
+pub(super) const SELECTION_VIEW_MARGIN: f32 = 0.2;
 
-    let (width, height) = if available_aspect > aspect {
-        (available_height * aspect, available_height)
+/// The page region currently visible in the PDF viewer. The whole page is
+/// represented by `{ x: 0, y: 0, w: 1, h: 1 }`.
+pub(super) fn clamp_page_view(mut view: NormRect) -> NormRect {
+    view.w = view.w.clamp(0.01, 1.0);
+    view.h = view.h.clamp(0.01, 1.0);
+    view.x = view.x.clamp(0.0, 1.0 - view.w);
+    view.y = view.y.clamp(0.0, 1.0 - view.h);
+    view
+}
+
+/// Maps a normalised page region onto the canvas while keeping the page's
+/// aspect ratio. A full-page view matches [`fit_bounds`].
+pub(super) fn page_view_bounds(
+    canvas: Bounds<Pixels>,
+    page_aspect: f32,
+    view: NormRect,
+) -> Bounds<Pixels> {
+    let view_aspect = (view.w * page_aspect) / view.h.max(0.0001);
+    let target = fit_bounds(canvas, view_aspect);
+    let scale = target.size.height.as_f32() / view.h.max(0.0001);
+    let page_width = page_aspect * scale;
+    let page_height = scale;
+    let origin = Point::new(
+        target.center().x - px((view.x + view.w / 2.0) * page_width),
+        target.center().y - px((view.y + view.h / 2.0) * page_height),
+    );
+    Bounds::new(origin, gpui::size(px(page_width), px(page_height)))
+}
+
+/// The normalised bounds of a selection after its tilt, including the 20%
+/// margin the viewer leaves around it. The result is clamped to the page.
+pub(super) fn focus_view_for_selection(
+    rect: NormRect,
+    tilt_degrees: f32,
+    page_aspect: f32,
+) -> NormRect {
+    let bounds = rotated_norm_bounds(rect, tilt_degrees, page_aspect);
+    let margin_x = bounds.w * SELECTION_VIEW_MARGIN;
+    let margin_y = bounds.h * SELECTION_VIEW_MARGIN;
+    clamp_page_view(NormRect {
+        x: bounds.x - margin_x,
+        y: bounds.y - margin_y,
+        w: bounds.w + margin_x * 2.0,
+        h: bounds.h + margin_y * 2.0,
+    })
+}
+
+fn rotated_norm_bounds(rect: NormRect, tilt_degrees: f32, page_aspect: f32) -> NormRect {
+    if tilt_degrees.abs() < 0.01 || rect.w <= 0.0 || rect.h <= 0.0 {
+        return rect;
+    }
+    let aspect = if page_aspect.is_finite() && page_aspect > 0.0 {
+        page_aspect
     } else {
-        (available_width, available_width / aspect)
+        1.0
     };
-
-    Bounds::centered_at(bounds.center(), gpui::size(px(width), px(height)))
+    let theta = tilt_degrees.to_radians();
+    let cos = theta.cos().abs();
+    let sin = theta.sin().abs();
+    let width = rect.w * aspect;
+    let height = rect.h;
+    let rotated_width = width * cos + height * sin;
+    let rotated_height = width * sin + height * cos;
+    let center_x = rect.x + rect.w / 2.0;
+    let center_y = rect.y + rect.h / 2.0;
+    NormRect {
+        x: center_x - (rotated_width / aspect) / 2.0,
+        y: center_y - rotated_height / 2.0,
+        w: rotated_width / aspect,
+        h: rotated_height,
+    }
 }
 
 pub(super) fn norm_to_bounds(image_bounds: Bounds<Pixels>, rect: NormRect) -> Bounds<Pixels> {
@@ -75,58 +138,6 @@ pub(super) fn norm_to_bounds(image_bounds: Bounds<Pixels>, rect: NormRect) -> Bo
             px(rect.h * image_bounds.size.height.as_f32()),
         ),
     )
-}
-
-/// Places the full PDF page behind the selection viewer. The page keeps the
-/// PDF's aspect ratio, is scaled so the transformed selection fills the largest
-/// box inside `viewer`, and is translated until the selection's centre sits at
-/// the centre of that box.
-pub(super) fn selection_page_bounds(
-    viewer: Bounds<Pixels>,
-    page_aspect: f32,
-    rect: NormRect,
-    quarter_turns: u8,
-    selection_aspect: f32,
-) -> Option<Bounds<Pixels>> {
-    if !page_aspect.is_finite()
-        || page_aspect <= 0.0
-        || !selection_aspect.is_finite()
-        || selection_aspect <= 0.0
-        || rect.w <= 0.0
-        || rect.h <= 0.0
-    {
-        return None;
-    }
-
-    let turns = quarter_turns % 4;
-    // The selection's height in page-height units once quarter turns are
-    // applied. Odd turns swap the selection's width and height on screen.
-    let displayed_height = if turns.is_multiple_of(2) {
-        rect.h
-    } else {
-        rect.w * page_aspect
-    };
-    if displayed_height <= 0.0 {
-        return None;
-    }
-
-    let target = contained_bounds(viewer, selection_aspect);
-    let page_height = target.size.height.as_f32() / displayed_height;
-    let page_width = page_height * page_aspect;
-    if !page_width.is_finite() || !page_height.is_finite() {
-        return None;
-    }
-
-    let center_x = rect.x + rect.w / 2.0;
-    let center_y = rect.y + rect.h / 2.0;
-    let origin = Point::new(
-        target.center().x - px(center_x * page_width),
-        target.center().y - px(center_y * page_height),
-    );
-    Some(Bounds::new(
-        origin,
-        gpui::size(px(page_width), px(page_height)),
-    ))
 }
 
 /// Draws a rotated selection rectangle. The selection is stored as an

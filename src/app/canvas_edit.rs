@@ -149,9 +149,6 @@ impl CropScanApp {
         self.crops[index].rect = resize.current;
         self.crops[index].transform.zoom = 1.0;
         self.crops[index].thumb_source = Some(thumb_source);
-        self.detail_cache.remove(resize.crop_id);
-        self.detail_generation += 1;
-        self.detail_loading = None;
         self.rebuild_crop_thumbnail(resize.crop_id);
         self.status = format!("Resized the selection on page {}.", page + 1);
         self.mark_dirty(cx);
@@ -210,9 +207,6 @@ impl CropScanApp {
         self.crops[index].rect = moving.current;
         self.crops[index].transform.zoom = 1.0;
         self.crops[index].thumb_source = Some(thumb_source);
-        self.detail_cache.remove(moving.crop_id);
-        self.detail_generation += 1;
-        self.detail_loading = None;
         self.rebuild_crop_thumbnail(moving.crop_id);
         self.status = format!("Moved the selection on page {}.", page + 1);
         self.mark_dirty(cx);
@@ -225,16 +219,13 @@ impl CropScanApp {
         shift: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(bounds) = *self.canvas_bounds.borrow() else {
-            return;
-        };
-        let Some(aspect) = self.current_page_aspect() else {
+        let Some(image) = self.page_image_bounds() else {
             return;
         };
         let Some(crop) = self.crops.iter().find(|crop| crop.id == rotate.crop_id) else {
             return;
         };
-        let crop_bounds = norm_to_bounds(fit_bounds(bounds, aspect), crop.effective_rect());
+        let crop_bounds = norm_to_bounds(image, crop.effective_rect());
         let center = crop_bounds.center();
         let mut degrees = rotate.original_degrees
             + angle_delta(rotate.start_angle, pointer_angle(center, position));
@@ -281,9 +272,6 @@ impl CropScanApp {
             .find(|crop| crop.id == rotate.crop_id)
             .map(|crop| crop.transform.tilt_degrees)
             .unwrap_or(0.0);
-        self.detail_cache.remove(rotate.crop_id);
-        self.detail_generation += 1;
-        self.detail_loading = None;
         self.finish_zone_edit(rotate.crop_id, cx);
         self.status = format!("Selection rotated to {:+.0} degrees.", degrees);
         self.mark_dirty(cx);

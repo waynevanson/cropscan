@@ -45,7 +45,7 @@ impl CropScanApp {
             .justify_start()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.context_menu = None;
-                this.open_selection_page(crop_id, cx);
+                this.focus_selection(crop_id, cx);
             }));
         let delete = action_button("Delete selection", true, theme)
             .id("context-delete-selection")
@@ -127,6 +127,7 @@ impl CropScanApp {
         };
 
         let aspect = self.current_page_aspect().unwrap_or(1.0);
+        let page_view = self.page_view_rect();
         let page_render = preview.render.clone();
         let active_resize = self.active_resize;
         let active_move = self.active_move;
@@ -142,7 +143,8 @@ impl CropScanApp {
             .map(|menu| menu.crop_id)
             .or_else(|| self.hover_handle.map(|(id, _)| id))
             .or(self.hover_rotate)
-            .or(self.hover_crop);
+            .or(self.hover_crop)
+            .or(self.open_selection);
         let hover_color = theme.accent;
         let crops = self
             .crops
@@ -196,7 +198,7 @@ impl CropScanApp {
                 *bounds_cell.borrow_mut() = Some(bounds);
             },
             move |bounds, _, window, _| {
-                let image_bounds = fit_bounds(bounds, aspect);
+                let image_bounds = page_view_bounds(bounds, aspect, page_view);
                 let _ = window.paint_image(
                     image_bounds,
                     image_bounds,
@@ -255,6 +257,7 @@ impl CropScanApp {
         div()
             .size_full()
             .relative()
+            .overflow_hidden()
             .cursor(self.page_cursor())
             .child(canvas_element)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_page_mouse_down))
@@ -265,6 +268,8 @@ impl CropScanApp {
             .on_mouse_move(cx.listener(Self::on_page_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_page_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_page_mouse_up_out))
+            .on_scroll(cx.listener(Self::on_page_scroll))
+            .on_pinch(cx.listener(Self::on_page_pinch))
             .into_any_element()
     }
 }

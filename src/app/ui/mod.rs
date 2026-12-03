@@ -4,7 +4,7 @@ mod canvas;
 mod main;
 mod pdf_panel;
 mod project_panel;
-mod selection_page;
+mod selection_controls;
 mod sidebar;
 mod titlebar;
 mod widgets;
@@ -71,42 +71,6 @@ impl Render for CropScanApp {
                     .on_mouse_up_out(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| this.finish_sidebar_resize(cx)),
-                    )
-                    .into_any_element(),
-            )
-        } else if self.selection_pan.is_some() {
-            Some(
-                div()
-                    .id("selection-pan-overlay")
-                    .absolute()
-                    .inset_0()
-                    .cursor(CursorStyle::ClosedHand)
-                    .on_mouse_move(cx.listener(Self::on_selection_pan_move))
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| this.finish_selection_pan(cx)),
-                    )
-                    .on_mouse_up_out(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| this.finish_selection_pan(cx)),
-                    )
-                    .into_any_element(),
-            )
-        } else if let Some(resize) = self.selection_resize {
-            Some(
-                div()
-                    .id("selection-resize-overlay")
-                    .absolute()
-                    .inset_0()
-                    .cursor(resize.handle.cursor())
-                    .on_mouse_move(cx.listener(Self::on_selection_pan_move))
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| this.finish_selection_resize(cx)),
-                    )
-                    .on_mouse_up_out(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| this.finish_selection_resize(cx)),
                     )
                     .into_any_element(),
             )

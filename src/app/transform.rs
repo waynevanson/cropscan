@@ -11,7 +11,6 @@ impl CropScanApp {
             crop.transform.rotate_ccw();
         }
         self.rebuild_crop_thumbnail(id);
-        self.refresh_detail();
         self.status = "Updated the selection transformation.".into();
         self.mark_dirty(cx);
     }
@@ -85,18 +84,11 @@ impl CropScanApp {
             .find(|crop| crop.id == id)
             .is_some_and(|crop| crop.thumb_source.is_some());
 
-        self.detail_cache.remove(id);
-        self.detail_generation += 1;
-        self.detail_loading = None;
         if has_source {
             self.rebuild_crop_thumbnail(id);
         } else {
             self.hydrate_missing_thumbnails(cx);
         }
-        if let Some(thumbnail) = self.thumbnails.get(&id).cloned() {
-            self.detail_placeholder = Some(thumbnail);
-        }
-        self.request_detail_image(id, cx);
     }
 }
 
@@ -154,9 +146,6 @@ impl CropScanApp {
             .find(|crop| crop.id == id)
             .map(|crop| crop.transform.tilt_degrees)
             .unwrap_or(0.0);
-        self.detail_cache.remove(id);
-        self.detail_generation += 1;
-        self.detail_loading = None;
         self.finish_zone_edit(id, cx);
         self.status = format!("Selection rotated to {tilt:+.0} degrees.");
         self.mark_dirty(cx);
@@ -180,9 +169,6 @@ impl CropScanApp {
         crop.transform.quarter_turns = 0;
         crop.transform.tilt_degrees = 0.0;
         self.rebuild_crop_thumbnail(id);
-        self.detail_cache.remove(id);
-        self.detail_generation += 1;
-        self.detail_loading = None;
         self.finish_zone_edit(id, cx);
         self.status = "Reset the selection transformations.".into();
         self.mark_dirty(cx);
