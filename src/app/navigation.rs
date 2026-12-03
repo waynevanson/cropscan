@@ -24,6 +24,7 @@ impl CropScanApp {
         }
         self.open_buffer = Some(index);
         self.open_selection = None;
+        self.reset_page_view();
         self.pending_drag = None;
         self.active_resize = None;
         self.active_move = None;
@@ -48,12 +49,12 @@ impl CropScanApp {
         };
         let document_id = crop.document_id;
         let page = crop.page;
+        let rect = crop.effective_rect();
+        let tilt_degrees = crop.transform.tilt_degrees;
+        let rotation = selection_view_rotation(&crop.transform);
         let page_aspect = self.page_aspect_for(document_id, page).unwrap_or(1.0);
-        let view = focus_view_for_selection(
-            crop.effective_rect(),
-            crop.transform.tilt_degrees,
-            page_aspect,
-        );
+        let bounds = selection_display_bounds(rect, tilt_degrees, page_aspect, rotation);
+        let view = focus_view_for_bounds(bounds);
 
         self.remember_current_page();
         let changed = self.current_document_id != Some(document_id) || self.current_page != page;
@@ -62,6 +63,7 @@ impl CropScanApp {
         self.document_pages.insert(document_id, page);
         self.open_buffer = None;
         self.open_selection = Some(id);
+        self.page_rotation = rotation;
         self.set_page_view(view);
         self.tilt_drag_crop = None;
         self.tilt_slider_bounds.borrow_mut().take();
@@ -80,6 +82,7 @@ impl CropScanApp {
         if changed || self.page_preview.is_none() {
             self.render_current_page(cx);
         } else {
+            self.rebuild_rotated_page_preview();
             cx.notify();
         }
         self.mark_view_change(cx);

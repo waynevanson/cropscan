@@ -22,7 +22,13 @@ impl CropScanApp {
         if event.click_count > 1
             && let Some(crop_id) = self.crop_at(event.position)
         {
-            self.focus_selection(crop_id, cx);
+            if self.open_selection == Some(crop_id) {
+                self.exit_selection_view();
+                self.status = "Showing the full page without rotation.".into();
+                cx.notify();
+            } else {
+                self.focus_selection(crop_id, cx);
+            }
             return;
         }
 
@@ -33,7 +39,16 @@ impl CropScanApp {
             let Some(crop) = self.crops.iter().find(|crop| crop.id == crop_id) else {
                 return;
             };
-            let crop_bounds = norm_to_bounds(image, crop.effective_rect());
+            let Some(page_aspect) = self.current_source_aspect() else {
+                return;
+            };
+            let (rect, _) = crop_display_rect(
+                crop.effective_rect(),
+                crop.transform.tilt_degrees,
+                page_aspect,
+                self.page_rotation,
+            );
+            let crop_bounds = norm_to_bounds(image, rect);
             let center = crop_bounds.center();
             self.active_rotate = Some(CropRotate {
                 crop_id,
@@ -212,7 +227,7 @@ impl CropScanApp {
                     y: position.y - resize.start.y,
                 };
                 let (min_width, min_height) = self.minimum_crop_fraction();
-                let page_aspect = self.current_page_aspect().unwrap_or(1.0);
+                let page_aspect = self.current_source_aspect().unwrap_or(1.0);
                 let rect = resized_rotated_rect(
                     resize.original,
                     resize.handle,

@@ -193,8 +193,7 @@ impl CropScanApp {
                             .id("selection-deselect")
                             .when(!self.busy, |button| {
                                 button.on_click(cx.listener(|this, _, _, cx| {
-                                    this.open_selection = None;
-                                    this.reset_page_view();
+                                    this.exit_selection_view();
                                     this.status = "Selection deselected.".into();
                                     cx.notify();
                                 }))

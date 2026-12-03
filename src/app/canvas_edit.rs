@@ -84,7 +84,7 @@ impl CropScanApp {
                 y: position.y - resize.start.y,
             };
             let (min_width, min_height) = self.minimum_crop_fraction();
-            let page_aspect = self.current_page_aspect().unwrap_or(1.0);
+            let page_aspect = self.current_source_aspect().unwrap_or(1.0);
             let rect = resized_rotated_rect(
                 resize.original,
                 resize.handle,
@@ -225,7 +225,16 @@ impl CropScanApp {
         let Some(crop) = self.crops.iter().find(|crop| crop.id == rotate.crop_id) else {
             return;
         };
-        let crop_bounds = norm_to_bounds(image, crop.effective_rect());
+        let Some(page_aspect) = self.current_source_aspect() else {
+            return;
+        };
+        let (rect, _) = crop_display_rect(
+            crop.effective_rect(),
+            crop.transform.tilt_degrees,
+            page_aspect,
+            self.page_rotation,
+        );
+        let crop_bounds = norm_to_bounds(image, rect);
         let center = crop_bounds.center();
         let mut degrees = rotate.original_degrees
             + angle_delta(rotate.start_angle, pointer_angle(center, position));
@@ -273,6 +282,9 @@ impl CropScanApp {
             .map(|crop| crop.transform.tilt_degrees)
             .unwrap_or(0.0);
         self.finish_zone_edit(rotate.crop_id, cx);
+        if self.open_selection == Some(rotate.crop_id) {
+            self.refresh_focused_selection_view();
+        }
         self.status = format!("Selection rotated to {:+.0} degrees.", degrees);
         self.mark_dirty(cx);
     }

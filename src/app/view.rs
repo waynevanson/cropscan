@@ -1,4 +1,6 @@
 use super::*;
+use image::Rgba;
+use imageproc::geometric_transformations::{Border, Interpolation, rotate_about_center_no_crop};
 
 impl CropScanApp {
     /// The page region the PDF viewer currently shows. `None` means "fit the
@@ -23,6 +25,97 @@ impl CropScanApp {
 
     pub(super) fn reset_page_view(&mut self) {
         self.page_view = None;
+        self.page_rotation = 0.0;
+        self.rotated_page_preview = None;
+    }
+
+    pub(super) fn exit_selection_view(&mut self) {
+        self.open_selection = None;
+        self.reset_page_view();
+    }
+
+    /// The unrotated page aspect. Rotation is applied separately so selection
+    /// geometry can be mapped back into page coordinates.
+    pub(super) fn current_source_aspect(&self) -> Option<f32> {
+        if let Some((width, height)) = self
+            .active_document()
+            .and_then(|document| document.page_sizes.get(self.current_page))
+            && *width > 0.0
+            && *height > 0.0
+        {
+            return Some(width / height);
+        }
+        self.page_preview
+            .as_ref()
+            .map(|preview| preview.bitmap.width() as f32 / preview.bitmap.height().max(1) as f32)
+    }
+
+    /// The page pixels currently shown, including the rotated page image.
+    pub(super) fn display_page_render(&self) -> Option<Arc<RenderImage>> {
+        if let Some(rotated) = &self.rotated_page_preview {
+            return Some(rotated.render.clone());
+        }
+        self.page_preview
+            .as_ref()
+            .map(|preview| preview.render.clone())
+    }
+
+    pub(super) fn rebuild_rotated_page_preview(&mut self) {
+        if self.page_rotation.abs() < 0.01 {
+            self.rotated_page_preview = None;
+            return;
+        }
+        let rotated = self.page_preview.as_ref().map(|preview| {
+            rotate_about_center_no_crop(
+                &preview.bitmap,
+                self.page_rotation.to_radians(),
+                Interpolation::Bilinear,
+                Border::Constant(Rgba([255, 255, 255, 255])),
+            )
+        });
+        self.rotated_page_preview = rotated.map(|image| RotatedPagePreview {
+            render: render_image(image),
+        });
+    }
+
+    /// Re-applies the focused selection's rotation and re-zooms the page to it.
+    pub(super) fn refresh_focused_selection_view(&mut self) {
+        let Some(id) = self.open_selection else {
+            self.page_rotation = 0.0;
+            self.rotated_page_preview = None;
+            return;
+        };
+        let Some((rect, tilt_degrees, transform, document_id, page)) =
+            self.crops.iter().find(|crop| crop.id == id).map(|crop| {
+                (
+                    crop.effective_rect(),
+                    crop.transform.tilt_degrees,
+                    crop.transform,
+                    crop.document_id,
+                    crop.page,
+                )
+            })
+        else {
+            return;
+        };
+        if self.current_document_id != Some(document_id) || self.current_page != page {
+            return;
+        }
+        let page_aspect = self.page_aspect_for(document_id, page).unwrap_or(1.0);
+        let rotation = selection_view_rotation(&transform);
+        let bounds = selection_display_bounds(rect, tilt_degrees, page_aspect, rotation);
+        self.page_rotation = rotation;
+        self.set_page_view(focus_view_for_bounds(bounds));
+        self.rebuild_rotated_page_preview();
+    }
+
+    /// Size of the unrotated page, in screen pixels, at the current zoom.
+    pub(super) fn page_pixel_size(&self) -> Option<(f32, f32)> {
+        let image = self.page_image_bounds()?;
+        let aspect = self.current_source_aspect()?;
+        let (_, display_height) = rotated_page_units(aspect, self.page_rotation);
+        let page_height = image.size.height.as_f32() / display_height.max(0.0001);
+        Some((aspect * page_height, page_height))
     }
 
     pub(super) fn page_image_bounds(&self) -> Option<Bounds<Pixels>> {

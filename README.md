@@ -35,14 +35,18 @@ straightening.
   filter button cycles between all PDFs, the current PDF, and the current page.
 - Zooms the full-page PDF view in and out with the header buttons, Ctrl+scroll,
   or a trackpad pinch. Scroll to pan while zoomed.
-- Focuses a selection without leaving the PDF view: double-click it, click its
-  buffer thumbnail, or use **Navigate to selection** in its right-click menu.
-  The page zooms to the selection with 20% of the selection's size visible as a
-  margin on every side. A focused selection also shows compact **Zone** and
-  **Transformations** controls below the page. The zone's 80%–400% zoom slider
-  changes the selection on the PDF live, keeping the rendered image's aspect
-  ratio equal to the selection. Transformations provide -90/+90 output rotation
-  and a -180 to +180 degree selection angle.
+- Switches between two PDF view modes. The full-page mode shows the unrotated
+  page. The selection mode focuses a selection without leaving the PDF view:
+  click its buffer thumbnail or use **Navigate to selection** in its
+  right-click menu. The page rotates to the selection's output orientation,
+  zooms in, and keeps 20% of the selection's size visible as a margin on every
+  side. Double-clicking a selection enters selection mode, or returns to the
+  unrotated full-page view when that selection is already focused. A focused
+  selection also shows compact **Zone** and **Transformations** controls below
+  the page. The zone's 80%–400% zoom slider changes the selection on the PDF
+  live, keeping the rendered image's aspect ratio equal to the selection.
+  Transformations provide -90/+90 output rotation and a -180 to +180 degree
+  selection angle.
 - Shows live thumbnails of the transformed crops in the buffer, including
   selections restored from a saved project. The thumbnail for the selection
   currently focused in the PDF view is outlined.
@@ -126,14 +130,17 @@ document id, so importing several files with the same name is safe.
    Releasing over the background around the page finishes the crop, resize, or
    rotation. Right-click a selection to delete it or focus it in the PDF view.
    Hold Shift near another edge to snap to it, or while rotating to snap to
-   15-degree steps. Double-click a selection to focus and zoom to it.
+   15-degree steps. Double-click a selection to enter selection mode and zoom
+   to it; double-click it again to return to the full page.
 3. Use the **Buffer selections** accordion to browse selection thumbnails.
 4. Press **Open** to see the buffer image grid, then click any selection to
-   focus it in the PDF view and adjust its zone, output rotation, and angle.
-   Drag the selection to move it, or drag its corner and edge handles to resize
-   it. Selection thumbnails in the sidebar focus the same selection.
+   enter selection mode. The PDF page rotates to match the selection's output
+   orientation and zooms to it. Adjust its zone, output rotation, and angle, or
+   drag the selection to move it and its handles to resize it. Selection
+   thumbnails in the sidebar enter the same mode.
 5. Zoom the PDF page with the `-`, percentage, and `+` buttons in the header,
-   Ctrl+scroll, or a trackpad pinch. Click the percentage to fit the whole page.
+   Ctrl+scroll, or a trackpad pinch. Click the percentage to return to the
+   unrotated full-page view.
 6. Choose an output directory (defaults to `~/Pictures/CropScan`), then press
    **Save images**.
 

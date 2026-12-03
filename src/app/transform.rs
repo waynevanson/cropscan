@@ -11,6 +11,9 @@ impl CropScanApp {
             crop.transform.rotate_ccw();
         }
         self.rebuild_crop_thumbnail(id);
+        if self.open_selection == Some(id) {
+            self.refresh_focused_selection_view();
+        }
         self.status = "Updated the selection transformation.".into();
         self.mark_dirty(cx);
     }
@@ -147,6 +150,9 @@ impl CropScanApp {
             .map(|crop| crop.transform.tilt_degrees)
             .unwrap_or(0.0);
         self.finish_zone_edit(id, cx);
+        if self.open_selection == Some(id) {
+            self.refresh_focused_selection_view();
+        }
         self.status = format!("Selection rotated to {tilt:+.0} degrees.");
         self.mark_dirty(cx);
     }
@@ -170,6 +176,9 @@ impl CropScanApp {
         crop.transform.tilt_degrees = 0.0;
         self.rebuild_crop_thumbnail(id);
         self.finish_zone_edit(id, cx);
+        if self.open_selection == Some(id) {
+            self.refresh_focused_selection_view();
+        }
         self.status = "Reset the selection transformations.".into();
         self.mark_dirty(cx);
     }

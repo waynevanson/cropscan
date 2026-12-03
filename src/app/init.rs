@@ -40,6 +40,8 @@ impl CropScanApp {
             page_preview: None,
             preview_scale: preview_scale_for(window),
             page_view: None,
+            page_rotation: 0.0,
+            rotated_page_preview: None,
             buffers: vec![BufferSection::new(0)],
             crops: Vec::new(),
             thumbnails: HashMap::new(),

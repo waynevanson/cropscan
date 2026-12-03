@@ -83,25 +83,79 @@ pub(super) fn page_view_bounds(
     Bounds::new(origin, gpui::size(px(page_width), px(page_height)))
 }
 
-/// The normalised bounds of a selection after its tilt, including the 20%
-/// margin the viewer leaves around it. The result is clamped to the page.
-pub(super) fn focus_view_for_selection(
+/// Clockwise rotation that makes a focused selection appear the same way as
+/// its output image: quarter turns are applied and the selection tilt is undone.
+pub(super) fn selection_view_rotation(transform: &Transform) -> f32 {
+    f32::from(transform.quarter_turns % 4) * 90.0 - transform.tilt_degrees
+}
+
+/// Width and height of a rotated page in page-height units. The unrotated page
+/// is `page_aspect` wide and 1 unit tall.
+pub(super) fn rotated_page_units(page_aspect: f32, degrees: f32) -> (f32, f32) {
+    let aspect = if page_aspect.is_finite() && page_aspect > 0.0 {
+        page_aspect
+    } else {
+        1.0
+    };
+    let theta = degrees.to_radians();
+    let cos = theta.cos().abs();
+    let sin = theta.sin().abs();
+    (aspect * cos + sin, aspect * sin + cos)
+}
+
+pub(super) fn rotated_page_aspect(page_aspect: f32, degrees: f32) -> f32 {
+    let (width, height) = rotated_page_units(page_aspect, degrees);
+    width / height.max(0.0001)
+}
+
+/// Maps a point from the unrotated page into the rotated page image.
+pub(super) fn page_point_to_display(point: NormPoint, page_aspect: f32, degrees: f32) -> NormPoint {
+    let aspect = if page_aspect.is_finite() && page_aspect > 0.0 {
+        page_aspect
+    } else {
+        1.0
+    };
+    let (display_width, display_height) = rotated_page_units(aspect, degrees);
+    let theta = degrees.to_radians();
+    let cos = theta.cos();
+    let sin = theta.sin();
+    let x = (point.x - 0.5) * aspect;
+    let y = point.y - 0.5;
+    let rotated_x = x * cos - y * sin;
+    let rotated_y = x * sin + y * cos;
+    NormPoint {
+        x: (rotated_x + display_width / 2.0) / display_width.max(0.0001),
+        y: (rotated_y + display_height / 2.0) / display_height.max(0.0001),
+    }
+}
+
+/// Inverse of [`page_point_to_display`].
+pub(super) fn display_point_to_page(point: NormPoint, page_aspect: f32, degrees: f32) -> NormPoint {
+    let aspect = if page_aspect.is_finite() && page_aspect > 0.0 {
+        page_aspect
+    } else {
+        1.0
+    };
+    let (display_width, display_height) = rotated_page_units(aspect, degrees);
+    let theta = degrees.to_radians();
+    let cos = theta.cos();
+    let sin = theta.sin();
+    let x = (point.x - 0.5) * display_width;
+    let y = (point.y - 0.5) * display_height;
+    let page_x = x * cos + y * sin;
+    let page_y = -x * sin + y * cos;
+    NormPoint {
+        x: page_x / aspect + 0.5,
+        y: page_y + 0.5,
+    }
+}
+
+/// The axis-aligned page bounds of a selection after its own tilt.
+pub(super) fn selection_norm_bounds(
     rect: NormRect,
     tilt_degrees: f32,
     page_aspect: f32,
 ) -> NormRect {
-    let bounds = rotated_norm_bounds(rect, tilt_degrees, page_aspect);
-    let margin_x = bounds.w * SELECTION_VIEW_MARGIN;
-    let margin_y = bounds.h * SELECTION_VIEW_MARGIN;
-    clamp_page_view(NormRect {
-        x: bounds.x - margin_x,
-        y: bounds.y - margin_y,
-        w: bounds.w + margin_x * 2.0,
-        h: bounds.h + margin_y * 2.0,
-    })
-}
-
-fn rotated_norm_bounds(rect: NormRect, tilt_degrees: f32, page_aspect: f32) -> NormRect {
     if tilt_degrees.abs() < 0.01 || rect.w <= 0.0 || rect.h <= 0.0 {
         return rect;
     }
@@ -127,6 +181,88 @@ fn rotated_norm_bounds(rect: NormRect, tilt_degrees: f32, page_aspect: f32) -> N
     }
 }
 
+/// A selection's geometry in the rotated page image, used for painting and hit
+/// testing. The returned rectangle is in display-normalised coordinates and the
+/// angle is the selection's on-screen tilt.
+pub(super) fn crop_display_rect(
+    rect: NormRect,
+    tilt_degrees: f32,
+    page_aspect: f32,
+    page_rotation: f32,
+) -> (NormRect, f32) {
+    let aspect = if page_aspect.is_finite() && page_aspect > 0.0 {
+        page_aspect
+    } else {
+        1.0
+    };
+    let (display_width, display_height) = rotated_page_units(aspect, page_rotation);
+    let center = page_point_to_display(
+        NormPoint {
+            x: rect.x + rect.w / 2.0,
+            y: rect.y + rect.h / 2.0,
+        },
+        aspect,
+        page_rotation,
+    );
+    let width = rect.w * aspect / display_width.max(0.0001);
+    let height = rect.h / display_height.max(0.0001);
+    (
+        NormRect {
+            x: center.x - width / 2.0,
+            y: center.y - height / 2.0,
+            w: width,
+            h: height,
+        },
+        tilt_degrees + page_rotation,
+    )
+}
+
+/// Bounds of a tilted selection in the rotated page image.
+pub(super) fn selection_display_bounds(
+    rect: NormRect,
+    tilt_degrees: f32,
+    page_aspect: f32,
+    page_rotation: f32,
+) -> NormRect {
+    let aspect = if page_aspect.is_finite() && page_aspect > 0.0 {
+        page_aspect
+    } else {
+        1.0
+    };
+    let (display_width, display_height) = rotated_page_units(aspect, page_rotation);
+    let center = page_point_to_display(
+        NormPoint {
+            x: rect.x + rect.w / 2.0,
+            y: rect.y + rect.h / 2.0,
+        },
+        aspect,
+        page_rotation,
+    );
+    let theta = (tilt_degrees + page_rotation).to_radians();
+    let cos = theta.cos().abs();
+    let sin = theta.sin().abs();
+    let width = rect.w * aspect;
+    let height = rect.h;
+    let bounds_width = (width * cos + height * sin) / display_width.max(0.0001);
+    let bounds_height = (width * sin + height * cos) / display_height.max(0.0001);
+    NormRect {
+        x: center.x - bounds_width / 2.0,
+        y: center.y - bounds_height / 2.0,
+        w: bounds_width,
+        h: bounds_height,
+    }
+}
+
+pub(super) fn focus_view_for_bounds(bounds: NormRect) -> NormRect {
+    let margin_x = bounds.w * SELECTION_VIEW_MARGIN;
+    let margin_y = bounds.h * SELECTION_VIEW_MARGIN;
+    clamp_page_view(NormRect {
+        x: bounds.x - margin_x,
+        y: bounds.y - margin_y,
+        w: bounds.w + margin_x * 2.0,
+        h: bounds.h + margin_y * 2.0,
+    })
+}
 pub(super) fn norm_to_bounds(image_bounds: Bounds<Pixels>, rect: NormRect) -> Bounds<Pixels> {
     Bounds::new(
         Point::new(

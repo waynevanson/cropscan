@@ -237,7 +237,7 @@ fn focusing_a_selection_leaves_a_twenty_percent_margin() {
         h: 0.2,
     };
 
-    let view = focus_view_for_selection(rect, 0.0, 1.0);
+    let view = focus_view_for_bounds(selection_norm_bounds(rect, 0.0, 1.0));
 
     assert!((view.x - 0.26).abs() < 1e-6);
     assert!((view.y - 0.26).abs() < 1e-6);
@@ -254,7 +254,7 @@ fn focusing_a_selection_stays_inside_the_page() {
         h: 0.1,
     };
 
-    let view = focus_view_for_selection(rect, 0.0, 1.0);
+    let view = focus_view_for_bounds(selection_norm_bounds(rect, 0.0, 1.0));
 
     assert!(view.x.abs() < 1e-6);
     assert!(view.y.abs() < 1e-6);
@@ -302,7 +302,7 @@ fn zooming_into_a_selection_makes_the_page_larger_on_screen() {
             h: 1.0,
         },
     );
-    let focused = focus_view_for_selection(
+    let focused = focus_view_for_bounds(selection_norm_bounds(
         NormRect {
             x: 0.3,
             y: 0.3,
@@ -311,9 +311,52 @@ fn zooming_into_a_selection_makes_the_page_larger_on_screen() {
         },
         0.0,
         page_aspect,
-    );
+    ));
     let focused = page_view_bounds(canvas, page_aspect, focused);
 
     assert!(focused.size.height > full.size.height);
     assert!(focused.size.width > full.size.width);
+}
+
+#[test]
+fn rotating_the_page_round_trips_selection_points() {
+    let aspect = 0.75;
+    for degrees in [0.0, 90.0, -37.5, 173.0] {
+        let point = NormPoint { x: 0.31, y: 0.72 };
+        let display = page_point_to_display(point, aspect, degrees);
+        let restored = display_point_to_page(display, aspect, degrees);
+        assert!((restored.x - point.x).abs() < 1e-4);
+        assert!((restored.y - point.y).abs() < 1e-4);
+    }
+}
+
+#[test]
+fn selection_view_rotation_applies_quarter_turns_and_undoes_tilt() {
+    let transform = Transform {
+        quarter_turns: 1,
+        tilt_degrees: 12.0,
+        zoom: 1.0,
+    };
+
+    assert!((selection_view_rotation(&transform) - 78.0).abs() < 1e-6);
+}
+
+#[test]
+fn selection_geometry_is_upright_in_its_output_orientation() {
+    let rect = NormRect {
+        x: 0.2,
+        y: 0.3,
+        w: 0.3,
+        h: 0.2,
+    };
+    let tilt = 12.0;
+    let transform = Transform {
+        quarter_turns: 1,
+        tilt_degrees: tilt,
+        zoom: 1.0,
+    };
+    let rotation = selection_view_rotation(&transform);
+    let (_, angle) = crop_display_rect(rect, tilt, 0.75, rotation);
+
+    assert!((angle - 90.0).abs() < 1e-6);
 }

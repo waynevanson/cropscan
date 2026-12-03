@@ -86,7 +86,7 @@ impl CropScanApp {
                 action_button(format!("{:.0}%", zoom * 100.0), true, theme)
                     .id("page-zoom-reset")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.reset_page_view();
+                        this.exit_selection_view();
                         this.status = "Fitted the whole page.".into();
                         cx.notify();
                     })),

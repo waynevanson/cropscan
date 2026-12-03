@@ -4,16 +4,24 @@ impl CropScanApp {
     pub(super) fn crop_at(&self, position: Point<Pixels>) -> Option<u64> {
         let image = self.page_image_bounds()?;
         let document_id = self.current_document_id?;
+        let page_aspect = self.current_source_aspect()?;
+        let page_rotation = self.page_rotation;
 
         innermost_rotated_crop_id(
             self.crops
                 .iter()
                 .filter(|crop| crop.document_id == document_id && crop.page == self.current_page)
                 .map(|crop| {
+                    let (rect, angle) = crop_display_rect(
+                        crop.effective_rect(),
+                        crop.transform.tilt_degrees,
+                        page_aspect,
+                        page_rotation,
+                    );
                     (
                         crop.id,
-                        norm_to_bounds(image, crop.effective_rect()),
-                        crop.transform.tilt_degrees,
+                        norm_to_bounds(image, rect),
+                        angle,
                         rect_area(crop.effective_rect()),
                     )
                 }),
@@ -24,6 +32,8 @@ impl CropScanApp {
     pub(super) fn crop_handle_at(&self, position: Point<Pixels>) -> Option<(u64, CropHandle)> {
         let image = self.page_image_bounds()?;
         let document_id = self.current_document_id?;
+        let page_aspect = self.current_source_aspect()?;
+        let page_rotation = self.page_rotation;
         let x = position.x.as_f32();
         let y = position.y.as_f32();
         const HIT_RADIUS: f32 = 10.0;
@@ -32,11 +42,13 @@ impl CropScanApp {
             .iter()
             .filter(|crop| crop.document_id == document_id && crop.page == self.current_page)
             .filter(|crop| {
-                point_in_rotated_bounds(
-                    position,
-                    norm_to_bounds(image, crop.effective_rect()),
+                let (rect, angle) = crop_display_rect(
+                    crop.effective_rect(),
                     crop.transform.tilt_degrees,
-                )
+                    page_aspect,
+                    page_rotation,
+                );
+                point_in_rotated_bounds(position, norm_to_bounds(image, rect), angle)
             })
             .map(|crop| rect_area(crop.effective_rect()))
             .min_by(f32::total_cmp);
@@ -47,7 +59,13 @@ impl CropScanApp {
                 continue;
             }
             let effective = crop.effective_rect();
-            let crop_bounds = norm_to_bounds(image, effective);
+            let (display_rect, angle) = crop_display_rect(
+                effective,
+                crop.transform.tilt_degrees,
+                page_aspect,
+                page_rotation,
+            );
+            let crop_bounds = norm_to_bounds(image, display_rect);
             let area = rect_area(effective);
             // A handle from a selection that contains the innermost selection
             // must not steal the pointer from the selection under it.
@@ -55,8 +73,7 @@ impl CropScanApp {
                 continue;
             }
             for handle in CropHandle::ALL {
-                let center =
-                    rotated_handle_center(crop_bounds, crop.transform.tilt_degrees, handle);
+                let center = rotated_handle_center(crop_bounds, angle, handle);
                 let dx = x - center.x.as_f32();
                 let dy = y - center.y.as_f32();
                 if dx.abs() > HIT_RADIUS || dy.abs() > HIT_RADIUS {
@@ -84,6 +101,8 @@ impl CropScanApp {
     pub(super) fn crop_rotation_handle_at(&self, position: Point<Pixels>) -> Option<u64> {
         let image = self.page_image_bounds()?;
         let document_id = self.current_document_id?;
+        let page_aspect = self.current_source_aspect()?;
+        let page_rotation = self.page_rotation;
         const HIT_RADIUS: f32 = 12.0;
         let mut best: Option<(u64, f32)> = None;
 
@@ -91,17 +110,19 @@ impl CropScanApp {
             if crop.document_id != document_id || crop.page != self.current_page {
                 continue;
             }
-            let crop_bounds = norm_to_bounds(image, crop.effective_rect());
-            let center = rotation_handle_center(crop_bounds, crop.transform.tilt_degrees);
+            let (rect, angle) = crop_display_rect(
+                crop.effective_rect(),
+                crop.transform.tilt_degrees,
+                page_aspect,
+                page_rotation,
+            );
+            let crop_bounds = norm_to_bounds(image, rect);
+            let center = rotation_handle_center(crop_bounds, angle);
             let dx = position.x.as_f32() - center.x.as_f32();
             let dy = position.y.as_f32() - center.y.as_f32();
             let handle_distance =
                 (dx.abs() <= HIT_RADIUS && dy.abs() <= HIT_RADIUS).then_some(dx * dx + dy * dy);
-            let corner_distance = outside_corner_rotation_distance(
-                position,
-                crop_bounds,
-                crop.transform.tilt_degrees,
-            );
+            let corner_distance = outside_corner_rotation_distance(position, crop_bounds, angle);
             let distance = match (handle_distance, corner_distance) {
                 (Some(handle), Some(corner)) => Some(handle.min(corner)),
                 (handle, corner) => handle.or(corner),
@@ -122,7 +143,7 @@ impl CropScanApp {
         let Some(document_id) = self.current_document_id else {
             return (xs, ys);
         };
-        let Some(image) = self.page_image_bounds() else {
+        let Some(page_aspect) = self.current_source_aspect() else {
             return (xs, ys);
         };
 
@@ -133,32 +154,28 @@ impl CropScanApp {
             {
                 continue;
             }
-            let crop_bounds = norm_to_bounds(image, crop.effective_rect());
-            let visual = rotated_bounds(rotated_bounds_corners(
-                crop_bounds,
+            let visual = selection_norm_bounds(
+                crop.effective_rect(),
                 crop.transform.tilt_degrees,
-            ));
-            xs.push((visual.left() - image.left()).as_f32() / image.size.width.as_f32());
-            xs.push((visual.right() - image.left()).as_f32() / image.size.width.as_f32());
-            ys.push((visual.top() - image.top()).as_f32() / image.size.height.as_f32());
-            ys.push((visual.bottom() - image.top()).as_f32() / image.size.height.as_f32());
+                page_aspect,
+            );
+            xs.push(visual.x);
+            xs.push(visual.x + visual.w);
+            ys.push(visual.y);
+            ys.push(visual.y + visual.h);
         }
         (xs, ys)
     }
 
     pub(super) fn snap_thresholds(&self) -> (f32, f32) {
-        let Some(image) = self.page_image_bounds() else {
+        let Some((width, height)) = self.page_pixel_size() else {
             return (0.0, 0.0);
         };
-        (
-            8.0 / image.size.width.as_f32().max(1.0),
-            8.0 / image.size.height.as_f32().max(1.0),
-        )
+        (8.0 / width.max(1.0), 8.0 / height.max(1.0))
     }
 
     pub(super) fn pointer_outside_page(&self, position: Point<Pixels>) -> bool {
-        self.page_image_bounds()
-            .is_none_or(|image| !image.contains(&position))
+        self.normalised_at(position, false).is_none()
     }
 
     pub(super) fn minimum_crop_fraction(&self) -> (f32, f32) {
@@ -192,10 +209,16 @@ impl CropScanApp {
 
     pub(super) fn normalised_raw(&self, position: Point<Pixels>) -> Option<NormPoint> {
         let image = self.page_image_bounds()?;
-        Some(NormPoint {
+        let display = NormPoint {
             x: (position.x - image.left()) / image.size.width,
             y: (position.y - image.top()) / image.size.height,
-        })
+        };
+        let page_aspect = self.current_source_aspect()?;
+        Some(display_point_to_page(
+            display,
+            page_aspect,
+            self.page_rotation,
+        ))
     }
 
     pub(super) fn normalised_at(&self, position: Point<Pixels>, clamp: bool) -> Option<NormPoint> {
@@ -204,34 +227,28 @@ impl CropScanApp {
             return None;
         }
 
-        let x = (position.x - image.left()) / image.size.width;
-        let y = (position.y - image.top()) / image.size.height;
+        let display = NormPoint {
+            x: (position.x - image.left()) / image.size.width,
+            y: (position.y - image.top()) / image.size.height,
+        };
+        let page_aspect = self.current_source_aspect()?;
+        let point = display_point_to_page(display, page_aspect, self.page_rotation);
 
         if clamp {
             Some(NormPoint {
-                x: x.clamp(0.0, 1.0),
-                y: y.clamp(0.0, 1.0),
+                x: point.x.clamp(0.0, 1.0),
+                y: point.y.clamp(0.0, 1.0),
             })
-        } else if (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y) {
-            Some(NormPoint { x, y })
+        } else if (0.0..=1.0).contains(&point.x) && (0.0..=1.0).contains(&point.y) {
+            Some(point)
         } else {
             None
         }
     }
 
     pub(super) fn current_page_aspect(&self) -> Option<f32> {
-        if let Some((width, height)) = self
-            .active_document()
-            .and_then(|document| document.page_sizes.get(self.current_page))
-            && *width > 0.0
-            && *height > 0.0
-        {
-            return Some(width / height);
-        }
-
-        self.page_preview
-            .as_ref()
-            .map(|preview| preview.bitmap.width() as f32 / preview.bitmap.height().max(1) as f32)
+        let source_aspect = self.current_source_aspect()?;
+        Some(rotated_page_aspect(source_aspect, self.page_rotation))
     }
 
     pub(super) fn make_thumbnail_source(
@@ -280,29 +297,6 @@ pub(super) fn rotated_bounds_corners(bounds: Bounds<Pixels>, degrees: f32) -> [P
         rotate(half_width, half_height),
         rotate(-half_width, half_height),
     ]
-}
-
-pub(super) fn rotated_bounds(corners: [Point<Pixels>; 4]) -> Bounds<Pixels> {
-    let min_x = corners
-        .iter()
-        .map(|point| point.x.as_f32())
-        .fold(f32::INFINITY, f32::min);
-    let min_y = corners
-        .iter()
-        .map(|point| point.y.as_f32())
-        .fold(f32::INFINITY, f32::min);
-    let max_x = corners
-        .iter()
-        .map(|point| point.x.as_f32())
-        .fold(f32::NEG_INFINITY, f32::max);
-    let max_y = corners
-        .iter()
-        .map(|point| point.y.as_f32())
-        .fold(f32::NEG_INFINITY, f32::max);
-    Bounds::new(
-        Point::new(px(min_x), px(min_y)),
-        gpui::size(px(max_x - min_x), px(max_y - min_y)),
-    )
 }
 
 pub(super) fn point_in_rotated_bounds(

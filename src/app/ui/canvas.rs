@@ -127,8 +127,12 @@ impl CropScanApp {
         };
 
         let aspect = self.current_page_aspect().unwrap_or(1.0);
+        let source_aspect = self.current_source_aspect().unwrap_or(1.0);
+        let page_rotation = self.page_rotation;
         let page_view = self.page_view_rect();
-        let page_render = preview.render.clone();
+        let page_render = self
+            .display_page_render()
+            .unwrap_or_else(|| preview.render.clone());
         let active_resize = self.active_resize;
         let active_move = self.active_move;
         let resize_too_small = active_resize
@@ -152,44 +156,37 @@ impl CropScanApp {
             .filter(|crop| crop.document_id == document_id && crop.page == self.current_page)
             .map(|crop| {
                 let highlighted = Some(crop.id) == highlighted_crop;
-                if let Some(moving) = active_move.filter(|moving| moving.crop_id == crop.id) {
-                    (
-                        moving.current,
-                        crop.transform.tilt_degrees,
-                        crop.buffer,
-                        moving.out_of_bounds,
-                        false,
-                        highlighted,
-                    )
-                } else if let Some(resize) =
-                    active_resize.filter(|resize| resize.crop_id == crop.id)
-                {
-                    (
-                        resize.current,
-                        crop.transform.tilt_degrees,
-                        crop.buffer,
-                        resize.out_of_bounds,
-                        resize_too_small,
-                        highlighted,
-                    )
-                } else {
-                    (
-                        crop.effective_rect(),
-                        crop.transform.tilt_degrees,
-                        crop.buffer,
-                        false,
-                        false,
-                        highlighted,
-                    )
-                }
+                let (rect, out_of_bounds, invalid) =
+                    if let Some(moving) = active_move.filter(|moving| moving.crop_id == crop.id) {
+                        (moving.current, moving.out_of_bounds, false)
+                    } else if let Some(resize) =
+                        active_resize.filter(|resize| resize.crop_id == crop.id)
+                    {
+                        (resize.current, resize.out_of_bounds, resize_too_small)
+                    } else {
+                        (crop.effective_rect(), false, false)
+                    };
+                let (display_rect, angle) = crop_display_rect(
+                    rect,
+                    crop.transform.tilt_degrees,
+                    source_aspect,
+                    page_rotation,
+                );
+                (
+                    display_rect,
+                    angle,
+                    crop.buffer,
+                    out_of_bounds,
+                    invalid,
+                    highlighted,
+                )
             })
             .collect::<Vec<_>>();
 
         let drag_rect = self.pending_drag.map(|drag| {
-            (
-                NormRect::from_points(drag.start, drag.current),
-                drag.out_of_bounds,
-            )
+            let rect = NormRect::from_points(drag.start, drag.current);
+            let (display_rect, angle) = crop_display_rect(rect, 0.0, source_aspect, page_rotation);
+            (display_rect, angle, drag.out_of_bounds)
         });
 
         let bounds_cell = self.canvas_bounds.clone();
@@ -208,9 +205,7 @@ impl CropScanApp {
                     false,
                 );
 
-                for (rect, tilt_degrees, buffer_index, out_of_bounds, invalid, highlighted) in
-                    &crops
-                {
+                for (rect, angle, buffer_index, out_of_bounds, invalid, highlighted) in &crops {
                     let crop_bounds = norm_to_bounds(image_bounds, *rect);
                     let color = if *out_of_bounds {
                         color(0x9ca3af)
@@ -231,15 +226,15 @@ impl CropScanApp {
                     paint_rotated_rect(
                         window,
                         crop_bounds,
-                        *tilt_degrees,
+                        *angle,
                         color,
                         fill_opacity,
                         if *highlighted { 1.0 } else { 0.9 },
                     );
-                    paint_crop_handles(window, crop_bounds, *tilt_degrees, color);
+                    paint_crop_handles(window, crop_bounds, *angle, color);
                 }
 
-                if let Some((rect, out_of_bounds)) = drag_rect {
+                if let Some((rect, angle, out_of_bounds)) = drag_rect {
                     let crop_bounds = norm_to_bounds(image_bounds, rect);
                     let color = if out_of_bounds {
                         color(0x9ca3af)
@@ -247,8 +242,7 @@ impl CropScanApp {
                         color(0x60a5fa)
                     };
                     let fill_opacity = if out_of_bounds { 0.32 } else { 0.22 };
-                    window.paint_quad(fill(crop_bounds, color.opacity(fill_opacity)));
-                    window.paint_quad(outline(crop_bounds, color, BorderStyle::Solid));
+                    paint_rotated_rect(window, crop_bounds, angle, color, fill_opacity, 1.0);
                 }
             },
         )

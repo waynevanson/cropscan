@@ -23,6 +23,7 @@ impl CropScanApp {
             self.page_loading = false;
             self.page_error = None;
             self.page_preview = None;
+            self.rotated_page_preview = None;
             self.pending_drag = None;
             self.active_resize = None;
             self.active_move = None;
@@ -48,6 +49,7 @@ impl CropScanApp {
         self.page_loading = true;
         self.page_error = None;
         self.page_preview = None;
+        self.rotated_page_preview = None;
         self.pending_drag = None;
         self.active_resize = None;
         self.active_move = None;
@@ -99,6 +101,7 @@ impl CropScanApp {
             render,
             bitmap: image,
         });
+        self.rebuild_rotated_page_preview();
         Ok(())
     }
 

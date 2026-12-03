@@ -67,6 +67,11 @@ struct PagePreview {
     bitmap: RgbaImage,
 }
 
+/// The page preview rotated into the orientation of the focused selection.
+struct RotatedPagePreview {
+    render: Arc<RenderImage>,
+}
+
 #[derive(Clone, Copy)]
 struct DragSelection {
     start: NormPoint,
@@ -257,6 +262,10 @@ pub struct CropScanApp {
     preview_scale: f32,
     /// The part of the page shown in the PDF viewer. `None` fits the whole page.
     page_view: Option<NormRect>,
+    /// Clockwise rotation applied to the PDF page in selection mode.
+    page_rotation: f32,
+    /// `page_preview` rotated by `page_rotation`, when selection mode is active.
+    rotated_page_preview: Option<RotatedPagePreview>,
 
     buffers: Vec<BufferSection>,
     crops: Vec<Crop>,
