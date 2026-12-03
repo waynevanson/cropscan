@@ -149,7 +149,6 @@ impl CropScanApp {
         self.zoom_slider_bounds.borrow_mut().take();
         self.open_selection = None;
         self.open_buffer = None;
-        self.view_history.clear();
 
         if self.active_document().is_some() {
             self.render_current_page(cx);

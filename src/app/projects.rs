@@ -286,7 +286,6 @@ impl CropScanApp {
         self.open_selection = None;
         self.open_buffer = None;
         self.reset_page_view();
-        self.view_history.clear();
         self.save_dir = loaded.output_dir.or_else(default_output_dir);
 
         let project_name = loaded

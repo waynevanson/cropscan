@@ -19,12 +19,6 @@ impl CropScanApp {
             .open_selection
             .filter(|id| self.crops.iter().any(|crop| crop.id == *id))
             .map(|id| self.render_selection_controls(id, theme, cx));
-        let back = (!self.view_history.is_empty()).then(|| {
-            action_button("← Back", true, theme)
-                .id("main-view-back")
-                .on_click(cx.listener(|this, _, _, cx| this.go_back(cx)))
-                .into_any_element()
-        });
 
         div()
             .flex_1()
@@ -44,7 +38,6 @@ impl CropScanApp {
                     .border_b_1()
                     .border_color(theme.border)
                     .text_color(theme.text)
-                    .children(back)
                     .child(
                         div()
                             .text_sm()
@@ -110,13 +103,6 @@ impl CropScanApp {
 
     pub(super) fn render_main_without_pages(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let save = self.render_save_button(theme, cx);
-        let back = (!self.view_history.is_empty()).then(|| {
-            action_button("← Back", true, theme)
-                .id("main-view-back")
-                .on_click(cx.listener(|this, _, _, cx| this.go_back(cx)))
-                .into_any_element()
-        });
-
         div()
             .flex_1()
             .min_w_0()
@@ -135,7 +121,6 @@ impl CropScanApp {
                     .border_b_1()
                     .border_color(theme.border)
                     .text_color(theme.text)
-                    .children(back)
                     .child(
                         div()
                             .text_sm()

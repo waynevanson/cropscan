@@ -33,7 +33,6 @@ straightening.
   independently resizable accordions, with a draggable sidebar divider.
 - Opens the buffer page, which shows all selections as an image-only grid. A
   filter button cycles between all PDFs, the current PDF, and the current page.
-- Navigates between the PDF and buffer views with back history.
 - Zooms the full-page PDF view in and out with the header buttons, Ctrl+scroll,
   or a trackpad pinch. Scroll to pan while zoomed.
 - Focuses a selection without leaving the PDF view: double-click it, click its

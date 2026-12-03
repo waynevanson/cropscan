@@ -107,7 +107,6 @@ impl CropScanApp {
             self.open_selection = None;
             self.open_buffer = None;
             self.reset_page_view();
-            self.view_history.clear();
             self.render_current_page(cx);
         }
 
@@ -216,7 +215,6 @@ impl CropScanApp {
         self.open_selection = None;
         self.open_buffer = None;
         self.reset_page_view();
-        self.view_history.clear();
         self.render_current_page(cx);
         self.mark_view_change(cx);
     }
@@ -264,7 +262,6 @@ impl CropScanApp {
             self.current_document_id = Some(document_id);
             self.open_selection = None;
             self.open_buffer = None;
-            self.view_history.clear();
         }
         self.current_page = page;
         self.document_pages.insert(document_id, page);

@@ -143,15 +143,6 @@ struct CropRotate {
     original_degrees: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct ViewState {
-    buffer: Option<usize>,
-    selection: Option<u64>,
-    document_id: Option<u64>,
-    page: usize,
-    page_view: Option<NormRect>,
-}
-
 /// Which selections the buffer page shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BufferScope {
@@ -290,7 +281,6 @@ pub struct CropScanApp {
     open_selection: Option<u64>,
     open_buffer: Option<usize>,
     buffer_scope: BufferScope,
-    view_history: Vec<ViewState>,
     project_output_expanded: bool,
     pdf_files_expanded: bool,
     buffer_selections_expanded: bool,
