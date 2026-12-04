@@ -70,7 +70,7 @@ impl CropScanApp {
                 &preview.bitmap,
                 self.page_rotation.to_radians(),
                 Interpolation::Bilinear,
-                Border::Constant(Rgba([255, 255, 255, 255])),
+                Border::Constant(Rgba([0, 0, 0, 0])),
             )
         });
         self.rotated_page_preview = rotated.map(|image| RotatedPagePreview {
