@@ -33,12 +33,9 @@ impl CropScanApp {
         } else {
             "Auto-saved"
         };
-        let output_dir = self.output_dir();
-        let output_text = output_dir.display().to_string();
-
         let header = accordion_header(
             "toggle-project-output",
-            "PROJECT & OUTPUT",
+            "PROJECT",
             self.project_output_expanded,
             theme,
             None,
@@ -139,38 +136,6 @@ impl CropScanApp {
                                                 }))
                                             }),
                                     ),
-                            ),
-                    )
-                    .child(div().h(px(1.0)).w_full().bg(theme.border))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(section_label("OUTPUT FOLDER", theme))
-                                    .child(
-                                        action_button("Open folder", !self.busy, theme)
-                                            .id("open-output-dir")
-                                            .when(!self.busy, |button| {
-                                                button.on_click(cx.listener(|this, _, _, cx| {
-                                                    let dir = this.output_dir();
-                                                    let _ = std::fs::create_dir_all(&dir);
-                                                    cx.reveal_path(&dir);
-                                                }))
-                                            }),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted)
-                                    .truncate()
-                                    .child(output_text),
                             ),
                     ),
             );
