@@ -298,7 +298,6 @@ pub struct CropScanApp {
     accordion_heights: [f32; 3],
     accordion_resize: Option<AccordionResize>,
 
-    save_dir: Option<PathBuf>,
     busy: bool,
     saving_project: bool,
     status: String,

@@ -3,3 +3,4 @@
 /.devenv
 /devenv.lock
 /.bacon-locations
+/exports

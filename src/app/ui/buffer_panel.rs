@@ -118,7 +118,7 @@ impl CropScanApp {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let can_save = !self.busy && !self.crops.is_empty() && self.save_dir.is_some();
+        let can_save = !self.busy && !self.crops.is_empty();
         let save_label = if self.busy {
             "Saving...".to_string()
         } else {

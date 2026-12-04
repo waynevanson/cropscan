@@ -69,7 +69,6 @@ impl CropScanApp {
             sidebar_resize_start: None,
             accordion_heights: [260.0, 240.0, 380.0],
             accordion_resize: None,
-            save_dir: default_output_dir(),
             busy: false,
             saving_project: false,
             status: "Open or create a project, then import one or more scanned PDFs.".into(),

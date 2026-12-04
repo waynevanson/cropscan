@@ -28,7 +28,6 @@ fn empty_project_round_trips() {
         selected_document_id: None,
         selected_buffer: 0,
         current_page: 0,
-        output_dir: Some(PathBuf::from("/tmp/output")),
     };
 
     save(&dir, &snapshot, false).expect("save project");
@@ -39,7 +38,6 @@ fn empty_project_round_trips() {
     assert_eq!(loaded.buffers.len(), 1);
     assert_eq!(loaded.next_selection_id, 3);
     assert_eq!(loaded.next_document_id, 2);
-    assert_eq!(loaded.output_dir, Some(PathBuf::from("/tmp/output")));
 
     fs::remove_dir_all(&dir).ok();
 }
@@ -78,7 +76,6 @@ fn saves_document_copies_and_manifest() {
         selected_document_id: Some(7),
         selected_buffer: 0,
         current_page: 0,
-        output_dir: None,
     };
 
     save(&dir, &snapshot, true).expect("save project");

@@ -39,6 +39,8 @@ pub struct ProjectFile {
     pub selected_document_id: Option<u64>,
     pub selected_buffer: usize,
     pub current_page: usize,
+    /// Legacy field: exports now always go to `exports/` inside the project
+    /// folder, but older manifests may still carry an explicit directory.
     pub output_dir: Option<PathBuf>,
 }
 
@@ -105,7 +107,6 @@ pub struct LoadedProject {
     pub next_document_id: u64,
     pub selected_document_id: Option<u64>,
     pub current_page: usize,
-    pub output_dir: Option<PathBuf>,
 }
 
 /// A document to write while saving.
@@ -129,7 +130,6 @@ pub struct ProjectSnapshot {
     pub selected_document_id: Option<u64>,
     pub selected_buffer: usize,
     pub current_page: usize,
-    pub output_dir: Option<PathBuf>,
 }
 
 /// Reads a project folder, loading every PDF into memory.
@@ -263,7 +263,6 @@ pub fn load(dir: &Path) -> Result<LoadedProject> {
         next_document_id,
         selected_document_id,
         current_page: file.current_page,
-        output_dir: file.output_dir,
     })
 }
 
@@ -312,7 +311,7 @@ pub fn save(dir: &Path, snapshot: &ProjectSnapshot, copy_pdfs: bool) -> Result<(
         selected_document_id: snapshot.selected_document_id,
         selected_buffer: snapshot.selected_buffer,
         current_page: snapshot.current_page,
-        output_dir: snapshot.output_dir.clone(),
+        output_dir: None,
     };
     let json = serde_json::to_vec_pretty(&file).context("could not serialize the project")?;
     let manifest_path = dir.join(PROJECT_FILE_NAME);

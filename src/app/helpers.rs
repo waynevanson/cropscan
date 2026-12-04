@@ -1,17 +1,20 @@
 use super::*;
 
-pub(super) fn default_output_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::current_dir().ok())
-        .map(|home| home.join("Pictures").join("CropScan"))
-}
-
 pub(super) fn buffer_color(index: usize) -> Hsla {
     rgb(BUFFER_COLORS[index % BUFFER_COLORS.len()]).into()
 }
 
 impl CropScanApp {
+    /// Directory exports are written to: `exports/` inside the project folder,
+    /// falling back to `./exports` before a project folder has been chosen.
+    pub(super) fn output_dir(&self) -> PathBuf {
+        self.project_dir
+            .clone()
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("exports")
+    }
+
     /// Selections in the order their PDF appears in the PDF FILES list, then in
     /// page order within that PDF. Ties keep their creation order.
     pub(super) fn ordered_crops(&self) -> Vec<&Crop> {

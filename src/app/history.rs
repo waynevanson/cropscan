@@ -86,7 +86,6 @@ impl CropScanApp {
             next_document_id,
             selected_document_id,
             current_page,
-            output_dir,
             ..
         } = snapshot;
 
@@ -115,7 +114,6 @@ impl CropScanApp {
             .collect();
         self.next_crop_id = next_selection_id;
         self.next_document_id = next_document_id;
-        self.save_dir = output_dir;
         self.current_document_id = selected_document_id
             .filter(|id| self.documents.iter().any(|document| document.id == *id))
             .or_else(|| self.documents.first().map(|document| document.id));
@@ -167,7 +165,6 @@ fn push_bounded(history: &mut Vec<ProjectSnapshot>, snapshot: ProjectSnapshot) {
 fn snapshots_equivalent(a: &ProjectSnapshot, b: &ProjectSnapshot) -> bool {
     a.next_selection_id == b.next_selection_id
         && a.next_document_id == b.next_document_id
-        && a.output_dir == b.output_dir
         && a.buffers == b.buffers
         && a.selections == b.selections
         && a.documents.len() == b.documents.len()

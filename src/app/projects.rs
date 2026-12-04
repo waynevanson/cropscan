@@ -286,7 +286,6 @@ impl CropScanApp {
         self.open_selection = None;
         self.open_buffer = None;
         self.reset_page_view();
-        self.save_dir = loaded.output_dir.or_else(default_output_dir);
 
         let project_name = loaded
             .dir
@@ -343,7 +342,6 @@ impl CropScanApp {
             selected_document_id: self.current_document_id,
             selected_buffer: 0,
             current_page: self.current_page,
-            output_dir: self.save_dir.clone(),
         }
     }
 

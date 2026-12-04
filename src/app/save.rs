@@ -1,48 +1,12 @@
 use super::*;
 
 impl CropScanApp {
-    pub(super) fn pick_save_dir(&mut self, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(SharedString::from("Choose an output folder")),
-        });
-
-        cx.spawn(async move |this, cx| match receiver.await {
-            Ok(Ok(Some(paths))) => {
-                if let Some(path) = paths.into_iter().next() {
-                    this.update(cx, |this, cx| {
-                        this.status = format!("Selections will be saved to {}.", path.display());
-                        this.save_dir = Some(path);
-                        this.mark_dirty(cx);
-                    })
-                    .ok();
-                }
-            }
-            Ok(Ok(None)) => {}
-            Ok(Err(err)) => {
-                this.update(cx, |this, cx| {
-                    this.status = format!("Could not open the folder picker: {err}");
-                    cx.notify();
-                })
-                .ok();
-            }
-            Err(_) => {}
-        })
-        .detach();
-    }
-
     pub(super) fn start_save(&mut self, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
 
-        let Some(dir) = self.save_dir.clone() else {
-            self.status = "Choose an output folder before saving.".into();
-            cx.notify();
-            return;
-        };
+        let dir = self.output_dir();
         if self.crops.is_empty() {
             self.status = "There are no selections to save.".into();
             cx.notify();
@@ -103,10 +67,7 @@ impl CropScanApp {
                             this.status = format!(
                                 "Saved {} image(s) to {}.",
                                 report.saved,
-                                this.save_dir
-                                    .as_ref()
-                                    .map(|path| path.display().to_string())
-                                    .unwrap_or_else(|| "the output folder".into())
+                                this.output_dir().display()
                             );
                         } else {
                             this.status = format!(

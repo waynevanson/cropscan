@@ -141,8 +141,7 @@ document id, so importing several files with the same name is safe.
 5. Zoom the PDF page with the `-`, percentage, and `+` buttons in the header,
    Ctrl+scroll, or a trackpad pinch. Click the percentage to return to the
    unrotated full-page view.
-6. Choose an output directory (defaults to `~/Pictures/CropScan`), then press
-   **Save images**.
+6. Press **Save images**. Exports go to `exports/` inside the project folder.
 
 Keyboard shortcuts:
 

@@ -33,11 +33,8 @@ impl CropScanApp {
         } else {
             "Auto-saved"
         };
-        let output_text = self
-            .save_dir
-            .as_ref()
-            .map(|path| path.display().to_string())
-            .unwrap_or_else(|| "No output folder selected yet.".into());
+        let output_dir = self.output_dir();
+        let output_text = output_dir.display().to_string();
 
         let header = accordion_header(
             "toggle-project-output",
@@ -157,23 +154,15 @@ impl CropScanApp {
                                     .justify_between()
                                     .child(section_label("OUTPUT FOLDER", theme))
                                     .child(
-                                        action_button(
-                                            "Open folder",
-                                            self.save_dir.is_some(),
-                                            theme,
-                                        )
-                                        .id("open-output-dir")
-                                        .when(
-                                            self.save_dir.is_some(),
-                                            |button| {
+                                        action_button("Open folder", !self.busy, theme)
+                                            .id("open-output-dir")
+                                            .when(!self.busy, |button| {
                                                 button.on_click(cx.listener(|this, _, _, cx| {
-                                                    if let Some(dir) = &this.save_dir {
-                                                        let _ = std::fs::create_dir_all(dir);
-                                                        cx.reveal_path(dir);
-                                                    }
+                                                    let dir = this.output_dir();
+                                                    let _ = std::fs::create_dir_all(&dir);
+                                                    cx.reveal_path(&dir);
                                                 }))
-                                            },
-                                        ),
+                                            }),
                                     ),
                             )
                             .child(
@@ -182,15 +171,6 @@ impl CropScanApp {
                                     .text_color(theme.muted)
                                     .truncate()
                                     .child(output_text),
-                            )
-                            .child(
-                                action_button("Choose folder...", !self.busy, theme)
-                                    .id("choose-output-dir")
-                                    .when(!self.busy, |button| {
-                                        button.on_click(
-                                            cx.listener(|this, _, _, cx| this.pick_save_dir(cx)),
-                                        )
-                                    }),
                             ),
                     ),
             );
