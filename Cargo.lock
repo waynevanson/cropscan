@@ -2717,6 +2717,7 @@ dependencies = [
  "num",
  "rand 0.10.4",
  "rand_distr",
+ "rayon",
 ]
 
 [[package]]

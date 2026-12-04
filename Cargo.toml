@@ -13,8 +13,10 @@ gpui = { git = "https://github.com/zed-industries/zed", rev = "f99301cdff929ec9f
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "f99301cdff929ec9f499e1dbd951e471d11e17f1", default-features = false, features = ["wayland", "x11"] }
 
 hayro = { version = "0.9.0", default-features = false }
-image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
-imageproc = { version = "0.27.0", default-features = false }
+# Rotating the page preview runs on every angle-slider event, so let
+# imageproc's warp and image's filters spread the work across cores.
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "rayon"] }
+imageproc = { version = "0.27.0", default-features = false, features = ["rayon"] }
 log = "0.4"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
