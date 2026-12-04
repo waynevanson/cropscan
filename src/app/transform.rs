@@ -137,6 +137,12 @@ impl CropScanApp {
             return;
         }
         self.set_crop_rotation(id, degrees, cx);
+        // Keep the focused view in sync while the slider is being dragged, so
+        // the page turns under the selection instead of snapping at release.
+        if self.open_selection == Some(id) {
+            self.refresh_focused_selection_view();
+            cx.notify();
+        }
     }
 
     pub(super) fn finish_tilt_drag(&mut self, cx: &mut Context<Self>) {
