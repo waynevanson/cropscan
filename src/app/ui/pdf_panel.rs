@@ -245,15 +245,15 @@ impl CropScanApp {
                 }))
                 .child(div().w(px(8.0)).h(px(8.0)).rounded_full().bg(color))
                 .child(div().flex_1().min_w_0().truncate().text_sm().child(name))
+                .when(selected, |row| {
+                    row.child(div().text_xs().text_color(theme.accent).child("✓"))
+                })
                 .child(
                     div()
                         .text_xs()
                         .text_color(theme.muted)
                         .child(format!("{page_count}")),
                 )
-                .when(selected, |row| {
-                    row.child(div().text_xs().text_color(theme.accent).child("✓"))
-                })
                 .child(remove)
                 .into_any_element();
             options.push(row);
