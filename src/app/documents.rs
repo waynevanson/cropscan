@@ -101,6 +101,7 @@ impl CropScanApp {
 
         if let Some(document_id) = last_imported {
             self.remember_current_page();
+            self.pdf_dropdown_open = false;
             self.current_document_id = Some(document_id);
             self.current_page = 0;
             self.document_pages.insert(document_id, 0);
@@ -163,6 +164,10 @@ impl CropScanApp {
         self.crops.retain(|crop| crop.document_id != document_id);
         self.thumbnails
             .retain(|crop_id, _| !removed_crops.contains(crop_id));
+        self.page_thumbnails
+            .retain(|(thumb_document_id, _), _| *thumb_document_id != document_id);
+        self.page_thumbnail_pending
+            .retain(|(thumb_document_id, _)| *thumb_document_id != document_id);
 
         if was_current {
             self.current_document_id = self
@@ -222,14 +227,6 @@ impl CropScanApp {
     pub(super) fn remember_current_page(&mut self) {
         if let Some(document_id) = self.current_document_id {
             self.document_pages.insert(document_id, self.current_page);
-        }
-    }
-
-    pub(super) fn document_page(&self, document_id: u64) -> usize {
-        if self.current_document_id == Some(document_id) {
-            self.current_page
-        } else {
-            self.document_pages.get(&document_id).copied().unwrap_or(0)
         }
     }
 

@@ -132,11 +132,15 @@ impl Render for CropScanApp {
             None
         };
 
+        let pdf_dropdown = self.render_pdf_dropdown(&theme, window, cx);
         let context_menu = self.render_canvas_context_menu(&theme, window, cx);
-        if overlay.is_some() || context_menu.is_some() {
+        if overlay.is_some() || pdf_dropdown.is_some() || context_menu.is_some() {
             let mut container = div().relative().size_full().child(root);
             if let Some(overlay) = overlay {
                 container = container.child(overlay);
+            }
+            if let Some(pdf_dropdown) = pdf_dropdown {
+                container = container.child(pdf_dropdown);
             }
             if let Some(context_menu) = context_menu {
                 container = container.child(context_menu);

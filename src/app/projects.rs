@@ -253,6 +253,9 @@ impl CropScanApp {
             })
             .collect();
         self.thumbnails.clear();
+        self.page_thumbnails.clear();
+        self.page_thumbnail_pending.clear();
+        self.pdf_dropdown_open = false;
 
         self.current_page = self
             .active_page_count()

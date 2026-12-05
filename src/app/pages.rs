@@ -40,6 +40,7 @@ impl CropScanApp {
             self.current_page = 0;
         }
         self.document_pages.insert(document_id, self.current_page);
+        self.ensure_page_thumbnails(cx);
 
         let page = self.current_page;
         let scale = self.preview_scale;
@@ -204,6 +205,73 @@ impl CropScanApp {
                         return;
                     }
                     this.install_page_thumb_sources(document_id, page, &image);
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Renders any missing page-picker thumbnails for the active PDF. A single
+    /// background task walks the pages in order so opening a large document
+    /// does not flood the executor.
+    pub(super) fn ensure_page_thumbnails(&mut self, cx: &mut Context<Self>) {
+        let Some((document_id, bytes, page_count)) = self.active_document().map(|document| {
+            (
+                document.id,
+                document.bytes.clone(),
+                document.page_sizes.len(),
+            )
+        }) else {
+            return;
+        };
+
+        let mut missing = Vec::new();
+        for page in 0..page_count {
+            let key = (document_id, page);
+            if !self.page_thumbnails.contains_key(&key) && self.page_thumbnail_pending.insert(key) {
+                missing.push(page);
+            }
+        }
+        if missing.is_empty() {
+            return;
+        }
+
+        cx.spawn(async move |this, cx| {
+            for page in missing {
+                let render_bytes = bytes.clone();
+                let rendered = cx
+                    .background_executor()
+                    .spawn(
+                        async move { pdf::render_page(&render_bytes, page, PAGE_THUMBNAIL_SCALE) },
+                    )
+                    .await;
+
+                let image = match rendered.and_then(|bitmap| bitmap.to_rgba_image()) {
+                    Ok(image) => image,
+                    Err(_) => {
+                        this.update(cx, |this, cx| {
+                            this.page_thumbnail_pending.remove(&(document_id, page));
+                            cx.notify();
+                        })
+                        .ok();
+                        continue;
+                    }
+                };
+                let render = render_image(image);
+                let expected_bytes = bytes.clone();
+
+                this.update(cx, |this, cx| {
+                    this.page_thumbnail_pending.remove(&(document_id, page));
+                    let still_loaded = this
+                        .documents
+                        .iter()
+                        .find(|document| document.id == document_id)
+                        .is_some_and(|document| Arc::ptr_eq(&document.bytes, &expected_bytes));
+                    if still_loaded {
+                        this.page_thumbnails.insert((document_id, page), render);
+                    }
                     cx.notify();
                 })
                 .ok();

@@ -127,6 +127,9 @@ impl CropScanApp {
         }
 
         self.thumbnails.clear();
+        self.page_thumbnails.clear();
+        self.page_thumbnail_pending.clear();
+        self.pdf_dropdown_open = false;
         self.page_generation += 1;
         self.page_preview = None;
         self.page_loading = false;

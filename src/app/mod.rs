@@ -1,6 +1,6 @@
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -241,6 +241,10 @@ pub struct CropScanApp {
     /// `page_preview` rotated by `page_rotation`, when selection mode is active.
     rotated_page_preview: Option<RotatedPagePreview>,
 
+    /// Low-resolution page renders for the PDF page picker.
+    page_thumbnails: HashMap<(u64, usize), Arc<RenderImage>>,
+    page_thumbnail_pending: HashSet<(u64, usize)>,
+
     buffers: Vec<BufferSection>,
     crops: Vec<Crop>,
     /// Low-resolution renders for the buffer grid.
@@ -265,6 +269,8 @@ pub struct CropScanApp {
     open_buffer: Option<usize>,
     project_output_expanded: bool,
     pdf_files_expanded: bool,
+    pdf_dropdown_open: bool,
+    pdf_dropdown_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     selections_expanded: bool,
     sidebar_width: f32,
     sidebar_resize_start: Option<(f32, f32)>,

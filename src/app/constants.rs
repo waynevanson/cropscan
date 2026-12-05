@@ -4,6 +4,9 @@ pub(super) const MAX_PREVIEW_SCALE: f32 = 3.2;
 /// PDF points are 1/72 inch; scans in the reference set are 300 DPI.
 pub(super) const SAVE_SCALE: f32 = 300.0 / 72.0;
 pub(super) const THUMBNAIL_SIDE: u32 = 420;
+/// PDF points per pixel scale for the page picker. Small enough to keep a
+/// whole document's thumbnails in memory, large enough for a crisp sidebar tile.
+pub(super) const PAGE_THUMBNAIL_SCALE: f32 = 0.3;
 pub(super) const MIN_SIDEBAR_WIDTH: f32 = 260.0;
 pub(super) const MAX_SIDEBAR_WIDTH: f32 = 640.0;
 pub(super) const MIN_MAIN_WIDTH: f32 = 360.0;
