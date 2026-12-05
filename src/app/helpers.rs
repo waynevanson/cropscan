@@ -15,18 +15,18 @@ impl CropScanApp {
             .join("exports")
     }
 
-    /// Selections in the order their PDF appears in the PDF FILES list, then in
-    /// page order within that PDF. Ties keep their creation order.
+    /// Selections for the selected PDF, in page order. Ties keep their
+    /// creation order. Saving still exports every selection in the project.
     pub(super) fn ordered_crops(&self) -> Vec<&Crop> {
-        let mut crops = self.crops.iter().collect::<Vec<_>>();
-        crops.sort_by_key(|crop| {
-            let document = self
-                .documents
-                .iter()
-                .position(|document| document.id == crop.document_id)
-                .unwrap_or(usize::MAX);
-            (document, crop.page)
-        });
+        let Some(document_id) = self.current_document_id else {
+            return Vec::new();
+        };
+        let mut crops = self
+            .crops
+            .iter()
+            .filter(|crop| crop.document_id == document_id)
+            .collect::<Vec<_>>();
+        crops.sort_by_key(|crop| crop.page);
         crops
     }
 }

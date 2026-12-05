@@ -148,32 +148,6 @@ struct CropRotate {
     original_degrees: f32,
 }
 
-/// Which selections the buffer page shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BufferScope {
-    All,
-    Document,
-    Page,
-}
-
-impl BufferScope {
-    fn next(self) -> Self {
-        match self {
-            Self::All => Self::Document,
-            Self::Document => Self::Page,
-            Self::Page => Self::All,
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::All => "All PDFs",
-            Self::Document => "This PDF",
-            Self::Page => "This page",
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AccordionKind {
     ProjectOutput,
@@ -289,7 +263,6 @@ pub struct CropScanApp {
     /// The selection the user last focused (for example from the buffer).
     open_selection: Option<u64>,
     open_buffer: Option<usize>,
-    buffer_scope: BufferScope,
     project_output_expanded: bool,
     pdf_files_expanded: bool,
     selections_expanded: bool,

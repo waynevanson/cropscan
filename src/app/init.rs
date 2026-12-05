@@ -61,7 +61,6 @@ impl CropScanApp {
             zoom_drag_crop: None,
             open_selection: None,
             open_buffer: None,
-            buffer_scope: BufferScope::All,
             project_output_expanded: true,
             pdf_files_expanded: true,
             selections_expanded: true,

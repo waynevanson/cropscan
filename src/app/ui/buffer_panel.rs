@@ -2,7 +2,7 @@ use super::*;
 
 impl CropScanApp {
     pub(super) fn render_selections_accordion(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let selection_count = self.crops.len();
+        let selection_count = self.ordered_crops().len();
         let open = div()
             .flex()
             .items_center()
@@ -118,7 +118,7 @@ impl CropScanApp {
         let save_label = if self.busy {
             "Saving...".to_string()
         } else {
-            format!("Save images ({})", self.crops.len())
+            format!("Save all images ({})", self.crops.len())
         };
         action_button(save_label, can_save, theme)
             .id("save-all")

@@ -34,8 +34,11 @@ impl CropScanApp {
         self.hover_crop = None;
         self.context_menu = None;
         self.status = format!(
-            "Showing all {} selection(s) in {}.",
+            "Showing {} selection(s) for {} in {}.",
             self.buffer_crop_count(index),
+            self.active_document()
+                .map(|document| document.name.as_str())
+                .unwrap_or("this PDF"),
             self.buffers[index].name
         );
         self.mark_view_change(cx);
@@ -89,9 +92,12 @@ impl CropScanApp {
     }
 
     pub(super) fn buffer_crop_count(&self, index: usize) -> usize {
+        let Some(document_id) = self.current_document_id else {
+            return 0;
+        };
         self.crops
             .iter()
-            .filter(|crop| crop.buffer == index)
+            .filter(|crop| crop.buffer == index && crop.document_id == document_id)
             .count()
     }
 }

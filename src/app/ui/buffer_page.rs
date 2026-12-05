@@ -1,16 +1,6 @@
 use super::*;
 
 impl CropScanApp {
-    fn crop_in_buffer_scope(&self, crop: &Crop) -> bool {
-        match self.buffer_scope {
-            BufferScope::All => true,
-            BufferScope::Document => self.current_document_id == Some(crop.document_id),
-            BufferScope::Page => {
-                self.current_document_id == Some(crop.document_id) && self.current_page == crop.page
-            }
-        }
-    }
-
     pub(super) fn render_buffer_page(
         &self,
         index: usize,
@@ -22,10 +12,9 @@ impl CropScanApp {
         }
 
         let crops = self.ordered_crops();
-        let buffer_count = crops.iter().filter(|crop| crop.buffer == index).count();
         let tiles = crops
             .into_iter()
-            .filter(|crop| crop.buffer == index && self.crop_in_buffer_scope(crop))
+            .filter(|crop| crop.buffer == index)
             .map(|crop| {
                 let id = crop.id;
                 let viewing = self.open_selection == Some(id);
@@ -68,17 +57,6 @@ impl CropScanApp {
             .collect::<Vec<_>>();
 
         let content: AnyElement = if tiles.is_empty() {
-            let (title, hint) = if buffer_count == 0 {
-                (
-                    "No selections in this buffer yet",
-                    "Draw a rectangle on a PDF page to add one.",
-                )
-            } else {
-                (
-                    "No selections match this filter",
-                    "Use the filter button to show more PDFs or pages.",
-                )
-            };
             div()
                 .flex()
                 .flex_col()
@@ -91,9 +69,13 @@ impl CropScanApp {
                     div()
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(title),
+                        .child("No selections for this PDF in this buffer yet"),
                 )
-                .child(div().text_xs().child(hint))
+                .child(
+                    div()
+                        .text_xs()
+                        .child("Draw a rectangle on a page to add one."),
+                )
                 .into_any_element()
         } else {
             div()
@@ -104,14 +86,6 @@ impl CropScanApp {
                 .into_any_element()
         };
 
-        let filter = action_button(format!("Show: {}", self.buffer_scope.label()), true, theme)
-            .id("buffer-scope-toggle")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.buffer_scope = this.buffer_scope.next();
-                this.status = format!("Buffer filter: {}.", this.buffer_scope.label());
-                cx.notify();
-            }));
-
         div()
             .flex_1()
             .min_w_0()
@@ -120,16 +94,7 @@ impl CropScanApp {
             .flex_col()
             .bg(theme.page_bg)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .px_4()
-                    .pt_4()
-                    .child(filter),
-            )
-            .child(
-                div().flex_1().min_h_0().px_4().pb_4().child(
+                div().flex_1().min_h_0().p_4().child(
                     div()
                         .id(("buffer-page-scroll", index))
                         .size_full()

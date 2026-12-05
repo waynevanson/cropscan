@@ -132,7 +132,8 @@ document id, so importing several files with the same name is safe.
    Hold Shift near another edge to snap to it, or while rotating to snap to
    15-degree steps. Double-click a selection to enter selection mode and zoom
    to it; double-click it again to return to the full page.
-3. Use the **Selections** accordion to browse selection thumbnails.
+3. Use the **Selections** accordion to browse selection thumbnails for the
+   selected PDF.
 4. Press **Open** to see the buffer image grid, then click any selection to
    enter selection mode. The PDF page rotates to match the selection's output
    orientation and zooms to it. Adjust its zone, output rotation, and angle, or
@@ -141,7 +142,9 @@ document id, so importing several files with the same name is safe.
 5. Zoom the PDF page with the `-`, percentage, and `+` buttons in the header,
    Ctrl+scroll, or a trackpad pinch. Click the percentage to return to the
    unrotated full-page view.
-6. Press **Save images**. Exports go to `exports/` inside the project folder.
+6. Press **Save all images**. Every selection in the project is exported, even
+   when only one PDF's selections are visible. Exports go to `exports/` inside
+   the project folder.
 
 Keyboard shortcuts:
 
