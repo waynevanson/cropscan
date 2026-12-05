@@ -229,6 +229,27 @@ fn rotation_is_available_just_outside_a_corner() {
 }
 
 #[test]
+fn rotate_handle_sits_outside_the_hovered_corner() {
+    let bounds = Bounds::new(
+        Point::new(px(0.0), px(0.0)),
+        gpui::size(px(100.0), px(50.0)),
+    );
+    let handle =
+        corner_rotation_handle_center(bounds, 0.0, CropHandle::TopRight).expect("corner handle");
+    assert!(handle.x > bounds.right());
+    assert!(handle.y < bounds.top());
+    let distance = ((handle.x - bounds.right()).as_f32().powi(2)
+        + (handle.y - bounds.top()).as_f32().powi(2))
+    .sqrt();
+    assert!((distance - 26.0).abs() < 1e-3);
+
+    // The drawn circle is part of the hover region that reveals it.
+    assert!(outside_corner_rotation_distance(handle, bounds, 0.0).is_some());
+    // Edge midpoints have a resize node but no rotate handle.
+    assert!(corner_rotation_handle_center(bounds, 0.0, CropHandle::Right).is_none());
+}
+
+#[test]
 fn focusing_a_selection_leaves_a_twenty_percent_margin() {
     let rect = NormRect {
         x: 0.3,
