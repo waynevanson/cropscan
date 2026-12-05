@@ -15,7 +15,7 @@ impl CropScanApp {
             .text_color(theme.text)
             .child(self.render_project_output_accordion(theme, cx))
             .child(self.render_pdfs_accordion(theme, window, cx))
-            .child(self.render_buffer_selections_accordion(theme, cx));
+            .child(self.render_selections_accordion(theme, cx));
 
         div()
             .h_full()

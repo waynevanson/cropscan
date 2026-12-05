@@ -1,11 +1,7 @@
 use super::*;
 
 impl CropScanApp {
-    pub(super) fn render_buffer_selections_accordion(
-        &self,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    pub(super) fn render_selections_accordion(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let selection_count = self.crops.len();
         let open = div()
             .flex()
@@ -26,19 +22,19 @@ impl CropScanApp {
             )
             .into_any_element();
         let header = accordion_header(
-            "toggle-buffer-selections",
-            "BUFFER SELECTIONS",
-            self.buffer_selections_expanded,
+            "toggle-selections",
+            "SELECTIONS",
+            self.selections_expanded,
             theme,
             Some(open),
             cx.listener(|this, _, _, cx| {
-                this.buffer_selections_expanded = !this.buffer_selections_expanded;
+                this.selections_expanded = !this.selections_expanded;
                 cx.notify();
             }),
         );
 
         let mut section = div().flex().flex_col().gap_2().child(header);
-        if !self.buffer_selections_expanded {
+        if !self.selections_expanded {
             return section;
         }
 
@@ -105,12 +101,12 @@ impl CropScanApp {
                 .flex()
                 .flex_col()
                 .gap_3()
-                .max_h(px(self.accordion_height(AccordionKind::BufferSelections)))
+                .max_h(px(self.accordion_height(AccordionKind::Selections)))
                 .overflow_y_scroll()
                 .pr_1()
                 .child(selections),
         );
-        section.child(self.render_accordion_resizer(AccordionKind::BufferSelections, theme, cx))
+        section.child(self.render_accordion_resizer(AccordionKind::Selections, theme, cx))
     }
 
     pub(super) fn render_save_button(

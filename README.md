@@ -29,7 +29,7 @@ straightening.
 - Holding Shift snaps a selection edge to nearby page or selection edges while
   cropping, resizing, or moving.
 - Collects every crop in one **buffer**, ordered by PDF and page.
-- Groups the project, PDF files, and buffer selections into collapsible,
+- Groups the project, PDF files, and selections into collapsible,
   independently resizable accordions, with a draggable sidebar divider.
 - Opens the buffer page, which shows all selections as an image-only grid. A
   filter button cycles between all PDFs, the current PDF, and the current page.
@@ -110,7 +110,7 @@ MyScanProject/
 Choose **Save as...** the first time to pick a project folder. After that,
 changes are written to the project automatically. **Save as...** copies the
 project to a new folder, including all of its PDFs. **Open...** loads a project folder and
-restores every PDF, crop, buffer selection, output rotation, selection angle,
+restores every PDF, crop, selection, output rotation, selection angle,
 and zoom. When no
 path is given on the command line, CropScan reopens the project that was open
 when it last exited.
@@ -132,7 +132,7 @@ document id, so importing several files with the same name is safe.
    Hold Shift near another edge to snap to it, or while rotating to snap to
    15-degree steps. Double-click a selection to enter selection mode and zoom
    to it; double-click it again to return to the full page.
-3. Use the **Buffer selections** accordion to browse selection thumbnails.
+3. Use the **Selections** accordion to browse selection thumbnails.
 4. Press **Open** to see the buffer image grid, then click any selection to
    enter selection mode. The PDF page rotates to match the selection's output
    orientation and zooms to it. Adjust its zone, output rotation, and angle, or

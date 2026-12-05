@@ -178,7 +178,7 @@ impl BufferScope {
 enum AccordionKind {
     ProjectOutput,
     PdfFiles,
-    BufferSelections,
+    Selections,
 }
 
 impl AccordionKind {
@@ -186,7 +186,7 @@ impl AccordionKind {
         match self {
             Self::ProjectOutput => 0,
             Self::PdfFiles => 1,
-            Self::BufferSelections => 2,
+            Self::Selections => 2,
         }
     }
 }
@@ -292,7 +292,7 @@ pub struct CropScanApp {
     buffer_scope: BufferScope,
     project_output_expanded: bool,
     pdf_files_expanded: bool,
-    buffer_selections_expanded: bool,
+    selections_expanded: bool,
     sidebar_width: f32,
     sidebar_resize_start: Option<(f32, f32)>,
     accordion_heights: [f32; 3],

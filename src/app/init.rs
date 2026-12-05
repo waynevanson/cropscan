@@ -64,7 +64,7 @@ impl CropScanApp {
             buffer_scope: BufferScope::All,
             project_output_expanded: true,
             pdf_files_expanded: true,
-            buffer_selections_expanded: true,
+            selections_expanded: true,
             sidebar_width: 400.0,
             sidebar_resize_start: None,
             accordion_heights: [260.0, 240.0, 380.0],
