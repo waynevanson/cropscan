@@ -12,9 +12,9 @@ straightening.
 - Puts page navigation, page numbers, and removal controls on every PDF row in
   the **PDF FILES** accordion. Each PDF remembers the page it was last on.
 - Lets you drag any number of rectangular crops on any page of any PDF.
-- Lets you move any crop by dragging inside it, resize it by dragging the node
-  that appears when the pointer hovers a corner or edge, and rotate it by
-  dragging in the round handle that appears just outside any of its corners.
+- Lets you move any crop by dragging inside it, resize it by dragging its
+  corner or edge handles, and rotate it freely with its round rotation handle or
+  by dragging just outside any of its corners.
   The rotated outline is the selection itself, not a separate box inside an
   axis-aligned crop.
 - Finishes a crop, resize, or rotation when the mouse is released over the page
@@ -125,14 +125,13 @@ document id, so importing several files with the same name is safe.
    **PDF FILES** accordion. Select a PDF row to reveal the page numbers, `<`
    and `>` page controls, and the `x` remove button.
 2. Draw a crop by dragging on the page. It is added to the currently selected
-   buffer. Drag inside a crop to move it, hover a corner or edge node to reveal
-   it and drag to resize, or hover just outside a corner to show its round
-   rotation handle and drag to rotate. Releasing over the background around the
-   page finishes the crop, resize, or rotation. Right-click a selection to
-   delete it or focus it in the PDF view. Hold Shift near another edge to snap
-   to it, or while rotating to snap to 15-degree steps. Double-click a
-   selection to enter selection mode and zoom to it; double-click it again to
-   return to the full page.
+   buffer. Drag inside a crop to move it, drag its square handles to resize it,
+   or drag its round rotation handle or just outside a corner to rotate it.
+   Releasing over the background around the page finishes the crop, resize, or
+   rotation. Right-click a selection to delete it or focus it in the PDF view.
+   Hold Shift near another edge to snap to it, or while rotating to snap to
+   15-degree steps. Double-click a selection to enter selection mode and zoom
+   to it; double-click it again to return to the full page.
 3. Use the **Buffer selections** accordion to browse selection thumbnails.
 4. Press **Open** to see the buffer image grid, then click any selection to
    enter selection mode. The PDF page rotates to match the selection's output

@@ -146,7 +146,7 @@ impl CropScanApp {
             .context_menu
             .map(|menu| menu.crop_id)
             .or_else(|| self.hover_handle.map(|(id, _)| id))
-            .or_else(|| self.hover_rotate.map(|rotate| rotate.crop_id))
+            .or(self.hover_rotate)
             .or(self.hover_crop)
             .or(self.open_selection);
         let hover_color = theme.accent;
@@ -172,14 +172,6 @@ impl CropScanApp {
                     source_aspect,
                     page_rotation,
                 );
-                let node = self
-                    .hover_handle
-                    .filter(|(id, _)| *id == crop.id)
-                    .map(|(_, handle)| handle);
-                let rotate_corner = self
-                    .hover_rotate
-                    .filter(|rotate| rotate.crop_id == crop.id)
-                    .map(|rotate| rotate.corner);
                 (
                     display_rect,
                     angle,
@@ -187,8 +179,6 @@ impl CropScanApp {
                     out_of_bounds,
                     invalid,
                     highlighted,
-                    node,
-                    rotate_corner,
                 )
             })
             .collect::<Vec<_>>();
@@ -215,17 +205,7 @@ impl CropScanApp {
                     false,
                 );
 
-                for (
-                    rect,
-                    angle,
-                    buffer_index,
-                    out_of_bounds,
-                    invalid,
-                    highlighted,
-                    node,
-                    rotate_corner,
-                ) in &crops
-                {
+                for (rect, angle, buffer_index, out_of_bounds, invalid, highlighted) in &crops {
                     let crop_bounds = norm_to_bounds(image_bounds, *rect);
                     let color = if *out_of_bounds {
                         color(0x9ca3af)
@@ -251,7 +231,7 @@ impl CropScanApp {
                         fill_opacity,
                         if *highlighted { 1.0 } else { 0.9 },
                     );
-                    paint_crop_handles(window, crop_bounds, *angle, color, *node, *rotate_corner);
+                    paint_crop_handles(window, crop_bounds, *angle, color);
                 }
 
                 if let Some((rect, angle, out_of_bounds)) = drag_rect {

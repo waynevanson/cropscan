@@ -130,14 +130,6 @@ impl CropHandle {
     }
 }
 
-/// A corner where the pointer sits just outside the selection, so the rotate
-/// handle is shown there instead of the corner's resize node.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct RotateHover {
-    crop_id: u64,
-    corner: CropHandle,
-}
-
 #[derive(Clone, Copy, Debug)]
 struct CropResize {
     crop_id: u64,
@@ -286,7 +278,7 @@ pub struct CropScanApp {
     active_move: Option<CropMove>,
     active_rotate: Option<CropRotate>,
     hover_handle: Option<(u64, CropHandle)>,
-    hover_rotate: Option<RotateHover>,
+    hover_rotate: Option<u64>,
     hover_crop: Option<u64>,
     context_menu: Option<CanvasContextMenu>,
     canvas_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,

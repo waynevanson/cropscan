@@ -98,12 +98,13 @@ impl CropScanApp {
         best.map(|(id, handle, _, _)| (id, handle))
     }
 
-    pub(super) fn crop_rotation_handle_at(&self, position: Point<Pixels>) -> Option<RotateHover> {
+    pub(super) fn crop_rotation_handle_at(&self, position: Point<Pixels>) -> Option<u64> {
         let image = self.page_image_bounds()?;
         let document_id = self.current_document_id?;
         let page_aspect = self.current_source_aspect()?;
         let page_rotation = self.page_rotation;
-        let mut best: Option<(RotateHover, f32)> = None;
+        const HIT_RADIUS: f32 = 12.0;
+        let mut best: Option<(u64, f32)> = None;
 
         for crop in self.crops.iter().rev() {
             if crop.document_id != document_id || crop.page != self.current_page {
@@ -116,20 +117,24 @@ impl CropScanApp {
                 page_rotation,
             );
             let crop_bounds = norm_to_bounds(image, rect);
-            let Some((corner, distance)) =
-                outside_corner_rotation_distance(position, crop_bounds, angle)
-            else {
+            let center = rotation_handle_center(crop_bounds, angle);
+            let dx = position.x.as_f32() - center.x.as_f32();
+            let dy = position.y.as_f32() - center.y.as_f32();
+            let handle_distance =
+                (dx.abs() <= HIT_RADIUS && dy.abs() <= HIT_RADIUS).then_some(dx * dx + dy * dy);
+            let corner_distance = outside_corner_rotation_distance(position, crop_bounds, angle);
+            let distance = match (handle_distance, corner_distance) {
+                (Some(handle), Some(corner)) => Some(handle.min(corner)),
+                (handle, corner) => handle.or(corner),
+            };
+            let Some(distance) = distance else {
                 continue;
             };
-            let hover = RotateHover {
-                crop_id: crop.id,
-                corner,
-            };
             if best.is_none_or(|(_, best_distance)| distance < best_distance) {
-                best = Some((hover, distance));
+                best = Some((crop.id, distance));
             }
         }
-        best.map(|(hover, _)| hover)
+        best.map(|(id, _)| id)
     }
 
     pub(super) fn snap_targets(&self, exclude: Option<u64>) -> (Vec<f32>, Vec<f32>) {
@@ -271,7 +276,6 @@ impl CropScanApp {
 }
 
 const ROTATION_HANDLE_OFFSET: f32 = 26.0;
-const ROTATION_HANDLE_HIT_RADIUS: f32 = 14.0;
 const ROTATION_CORNER_RADIUS: f32 = 20.0;
 
 pub(super) fn rotated_bounds_corners(bounds: Bounds<Pixels>, degrees: f32) -> [Point<Pixels>; 4] {
@@ -332,47 +336,27 @@ pub(super) fn rotated_handle_center(
     rotated_point(bounds.center(), x, y, degrees)
 }
 
-pub(super) fn corner_rotation_handle_center(
-    bounds: Bounds<Pixels>,
-    degrees: f32,
-    corner: CropHandle,
-) -> Option<Point<Pixels>> {
-    let (x, y) = corner_offset(bounds, corner)?;
-    let step = ROTATION_HANDLE_OFFSET / std::f32::consts::SQRT_2;
-    Some(rotated_point(
+pub(super) fn rotation_handle_center(bounds: Bounds<Pixels>, degrees: f32) -> Point<Pixels> {
+    rotated_point(
         bounds.center(),
-        x + x.signum() * step,
-        y + y.signum() * step,
+        0.0,
+        -bounds.size.height.as_f32() / 2.0 - ROTATION_HANDLE_OFFSET,
         degrees,
-    ))
+    )
 }
 
-fn corner_offset(bounds: Bounds<Pixels>, handle: CropHandle) -> Option<(f32, f32)> {
-    let half_width = bounds.size.width.as_f32() / 2.0;
-    let half_height = bounds.size.height.as_f32() / 2.0;
-    Some(match handle {
-        CropHandle::TopLeft => (-half_width, -half_height),
-        CropHandle::TopRight => (half_width, -half_height),
-        CropHandle::BottomRight => (half_width, half_height),
-        CropHandle::BottomLeft => (-half_width, half_height),
-        _ => return None,
-    })
-}
-
-/// Returns the corner and squared distance when a point sits just outside one
-/// of the selection's corners, either next to the node or on the rotate handle
-/// that is drawn beyond it.
+/// Returns the squared distance from a point just outside one of the selection's
+/// corners, so the corner itself can be used as a rotation affordance.
 pub(super) fn outside_corner_rotation_distance(
     point: Point<Pixels>,
     bounds: Bounds<Pixels>,
     degrees: f32,
-) -> Option<(CropHandle, f32)> {
+) -> Option<f32> {
     if point_in_rotated_bounds(point, bounds, degrees) {
         return None;
     }
 
-    let node_radius_squared = ROTATION_CORNER_RADIUS * ROTATION_CORNER_RADIUS;
-    let handle_radius_squared = ROTATION_HANDLE_HIT_RADIUS * ROTATION_HANDLE_HIT_RADIUS;
+    let radius_squared = ROTATION_CORNER_RADIUS * ROTATION_CORNER_RADIUS;
     [
         CropHandle::TopLeft,
         CropHandle::TopRight,
@@ -380,22 +364,14 @@ pub(super) fn outside_corner_rotation_distance(
         CropHandle::BottomLeft,
     ]
     .into_iter()
-    .filter_map(|corner| {
-        let node = rotated_handle_center(bounds, degrees, corner);
-        let node_dx = point.x.as_f32() - node.x.as_f32();
-        let node_dy = point.y.as_f32() - node.y.as_f32();
-        let node_distance = node_dx * node_dx + node_dy * node_dy;
-
-        let handle = corner_rotation_handle_center(bounds, degrees, corner)?;
-        let handle_dx = point.x.as_f32() - handle.x.as_f32();
-        let handle_dy = point.y.as_f32() - handle.y.as_f32();
-        let handle_distance = handle_dx * handle_dx + handle_dy * handle_dy;
-
-        let near_node = node_distance <= node_radius_squared;
-        let near_handle = handle_distance <= handle_radius_squared;
-        (near_node || near_handle).then_some((corner, node_distance.min(handle_distance)))
+    .filter_map(|handle| {
+        let corner = rotated_handle_center(bounds, degrees, handle);
+        let dx = point.x.as_f32() - corner.x.as_f32();
+        let dy = point.y.as_f32() - corner.y.as_f32();
+        let distance = dx * dx + dy * dy;
+        (distance <= radius_squared).then_some(distance)
     })
-    .min_by(|a, b| a.1.total_cmp(&b.1))
+    .min_by(f32::total_cmp)
 }
 
 fn rotated_point(center: Point<Pixels>, x: f32, y: f32, degrees: f32) -> Point<Pixels> {
@@ -413,15 +389,9 @@ pub(super) fn paint_crop_handles(
     bounds: Bounds<Pixels>,
     degrees: f32,
     color: Hsla,
-    node: Option<CropHandle>,
-    rotate_corner: Option<CropHandle>,
 ) {
-    if let Some(handle) = node {
-        paint_handles(window, bounds, degrees, color, &[handle]);
-    }
-    if let Some(corner) = rotate_corner {
-        paint_corner_rotation_handle(window, bounds, degrees, color, corner);
-    }
+    paint_handles(window, bounds, degrees, color, &CropHandle::ALL);
+    paint_rotation_handle(window, bounds, degrees, color);
 }
 
 fn paint_handles(
@@ -444,19 +414,11 @@ fn paint_handles(
     }
 }
 
-fn paint_corner_rotation_handle(
-    window: &mut Window,
-    bounds: Bounds<Pixels>,
-    degrees: f32,
-    color: Hsla,
-    corner: CropHandle,
-) {
-    let Some(center) = corner_rotation_handle_center(bounds, degrees, corner) else {
-        return;
-    };
-    let node = rotated_handle_center(bounds, degrees, corner);
+fn paint_rotation_handle(window: &mut Window, bounds: Bounds<Pixels>, degrees: f32, color: Hsla) {
+    let top = rotated_handle_center(bounds, degrees, CropHandle::Top);
+    let center = rotation_handle_center(bounds, degrees);
     let mut line = PathBuilder::stroke(px(1.0));
-    line.move_to(node);
+    line.move_to(top);
     line.line_to(center);
     if let Ok(path) = line.build() {
         window.paint_path(path, color.opacity(0.85));

@@ -32,8 +32,7 @@ impl CropScanApp {
             return;
         }
 
-        if let Some(rotate) = self.crop_rotation_handle_at(event.position) {
-            let crop_id = rotate.crop_id;
+        if let Some(crop_id) = self.crop_rotation_handle_at(event.position) {
             let Some(image) = self.page_image_bounds() else {
                 return;
             };
@@ -60,9 +59,10 @@ impl CropScanApp {
             self.active_resize = None;
             self.active_move = None;
             self.hover_handle = None;
-            self.hover_rotate = Some(rotate);
+            self.hover_rotate = Some(crop_id);
             self.hover_crop = None;
-            self.status = "Drag just outside a corner to rotate the selection.".into();
+            self.status =
+                "Drag the handle or just outside a corner to rotate the selection.".into();
             cx.notify();
             return;
         }
